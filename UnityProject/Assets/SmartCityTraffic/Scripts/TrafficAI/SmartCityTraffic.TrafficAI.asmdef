@@ -1,0 +1,17 @@
+{
+  "name": "SmartCityTraffic.TrafficAI",
+  "rootNamespace": "SmartCityTraffic.TrafficAI",
+  "references": [
+    "SmartCityTraffic.RoadNetwork",
+    "SmartCityTraffic.Signals"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

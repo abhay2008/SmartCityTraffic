@@ -1,0 +1,27 @@
+{
+  "name": "SmartCityTraffic.Tests.EditMode",
+  "rootNamespace": "SmartCityTraffic.Tests.EditMode",
+  "references": [
+    "UnityEngine.TestRunner",
+    "UnityEditor.TestRunner",
+    "SmartCityTraffic.RoadNetwork",
+    "SmartCityTraffic.Signals",
+    "SmartCityTraffic.Algorithms",
+    "SmartCityTraffic.TrafficAI"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": true,
+  "precompiledReferences": [
+    "nunit.framework.dll"
+  ],
+  "autoReferenced": false,
+  "defineConstraints": [
+    "UNITY_INCLUDE_TESTS"
+  ],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

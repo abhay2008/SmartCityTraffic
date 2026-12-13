@@ -1,0 +1,24 @@
+{
+  "name": "SmartCityTraffic.Editor",
+  "rootNamespace": "SmartCityTraffic.Editor",
+  "references": [
+    "SmartCityTraffic.RoadNetwork",
+    "SmartCityTraffic.Signals",
+    "SmartCityTraffic.Algorithms",
+    "SmartCityTraffic.TrafficAI",
+    "SmartCityTraffic.CameraSystem",
+    "SmartCityTraffic.UI",
+    "UnityEngine.UI"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

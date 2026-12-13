@@ -1,0 +1,20 @@
+{
+  "name": "SmartCityTraffic.CameraSystem",
+  "rootNamespace": "SmartCityTraffic.CameraSystem",
+  "references": [
+    "SmartCityTraffic.RoadNetwork",
+    "SmartCityTraffic.Signals",
+    "SmartCityTraffic.Algorithms",
+    "SmartCityTraffic.TrafficAI",
+    "UnityEngine.UI"
+  ],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

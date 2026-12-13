@@ -1,0 +1,14 @@
+{
+  "name": "SmartCityTraffic.RoadNetwork",
+  "rootNamespace": "SmartCityTraffic.RoadNetwork",
+  "references": [],
+  "includePlatforms": [],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": false,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}
