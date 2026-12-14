@@ -11,7 +11,6 @@ namespace SmartCityTraffic.Algorithms
         public bool usedLegacyTelemetry;
         public int servableQueue;
         public float servableQueuePcu;
-        public float servableTotalPcu;
         public float servableOccupancy;
         public float scaledArrivalRate;
         public float maxWaitSeconds;
@@ -20,10 +19,11 @@ namespace SmartCityTraffic.Algorithms
         public bool hasVehiclesForPhase;
         public bool hasServableInStopZone;
         public bool hasUnblockedServableDemand;
-        public bool hasEmergencyVehicle;
-        public bool hasBusPriority;
         public bool isLaneEmpty;
         public int servableVehicleCount;
+        public float servableTotalPcu;
+        public bool hasEmergencyVehicle;
+        public bool hasBusPriority;
     }
 
     [NoAutoStaticsCleanup]
@@ -84,17 +84,17 @@ namespace SmartCityTraffic.Algorithms
             if (ShouldUseLegacyTelemetry(lane))
             {
                 int q = Mathf.Max(0, tel.queueCount);
-                float qPcu = tel.queuePcu > 0f ? tel.queuePcu : q;
-                float totPcu = tel.totalPcu > 0f ? tel.totalPcu : Mathf.Max(tel.totalVehicleCount, q);
                 bool hasVeh = q > 0 || tel.totalVehicleCount > 0;
                 float rho = Mathf.Clamp01(tel.occupancy);
                 float lambda = Mathf.Clamp(tel.arrivalRateVehPerSec, 0f, LocalAdaptiveController.MaxArrivalRate);
+                int totalCnt = Mathf.Max(tel.totalVehicleCount, q);
+                float qPcu = tel.queuePcu > 0f ? tel.queuePcu : q;
+                float totPcu = tel.totalPcu > 0f ? tel.totalPcu : totalCnt;
                 return new LaneMovementDemand
                 {
                     usedLegacyTelemetry = true,
                     servableQueue = q,
                     servableQueuePcu = qPcu,
-                    servableTotalPcu = totPcu,
                     servableOccupancy = rho,
                     scaledArrivalRate = lambda,
                     maxWaitSeconds = tel.maxWaitSeconds,
@@ -103,10 +103,11 @@ namespace SmartCityTraffic.Algorithms
                     hasVehiclesForPhase = hasVeh,
                     hasServableInStopZone = q > 0 || rho > 0.01f,
                     hasUnblockedServableDemand = hasVeh,
-                    hasEmergencyVehicle = tel.hasEmergencyVehicle,
-                    hasBusPriority = tel.hasBusPriority,
                     isLaneEmpty = tel.totalVehicleCount <= 0,
-                    servableVehicleCount = Mathf.Max(tel.totalVehicleCount, q)
+                    servableVehicleCount = totalCnt,
+                    servableTotalPcu = totPcu,
+                    hasEmergencyVehicle = tel.hasEmergencyVehicle,
+                    hasBusPriority = tel.hasBusPriority
                 };
             }
 
@@ -123,7 +124,10 @@ namespace SmartCityTraffic.Algorithms
             IReadOnlyList<IRoadVehicle> vehicles = lane.Vehicles;
             int totalVehiclesOnLane = 0;
             int phaseVehicleCountOnLane = 0;
+            float phasePcuTotalOnLane = 0f;
             float phaseMaxWait = 0f;
+            bool phaseHasEmergencyOnLane = false;
+            bool phaseHasBusOnLane = false;
 
             StopZoneScratch.Clear();
 
@@ -143,7 +147,20 @@ namespace SmartCityTraffic.Algorithms
                     bool wantsPhase = IsVehicleInPhase(rv, phase);
                     if (wantsPhase)
                     {
+                        float pcu = RoadVehicleExtensions.GetPcuWeight(rv);
                         phaseVehicleCountOnLane++;
+                        phasePcuTotalOnLane += pcu;
+
+                        if (RoadVehicleExtensions.IsEmergency(rv))
+                        {
+                            phaseHasEmergencyOnLane = true;
+                        }
+
+                        if (RoadVehicleExtensions.IsBus(rv))
+                        {
+                            phaseHasBusOnLane = true;
+                        }
+
                         if ((rv.Speed <= queueSpeedThresh || rv.IsStopped) && rv.WaitSeconds > phaseMaxWait)
                         {
                             phaseMaxWait = rv.WaitSeconds;
@@ -175,6 +192,7 @@ namespace SmartCityTraffic.Algorithms
                 {
                     usedLegacyTelemetry = false,
                     servableQueue = 0,
+                    servableQueuePcu = 0f,
                     servableOccupancy = 0f,
                     scaledArrivalRate = 0f,
                     maxWaitSeconds = phaseMaxWait,
@@ -184,31 +202,22 @@ namespace SmartCityTraffic.Algorithms
                     hasServableInStopZone = false,
                     hasUnblockedServableDemand = false,
                     isLaneEmpty = false,
-                    servableVehicleCount = 0
+                    servableVehicleCount = 0,
+                    servableTotalPcu = 0f,
+                    hasEmergencyVehicle = false,
+                    hasBusPriority = false
                 };
             }
 
             int servableQueue = 0;
             float servableQueuePcu = 0f;
-            float servableInZonePcu = 0f;
-            float totalPhasePcuOnLane = 0f;
             int servableInZoneCount = 0;
+            float servableInZonePcu = 0f;
             float servableOccMeters = 0f;
             bool hasServableInStopZone = false;
-            bool hasEmergency = false;
-            bool hasBus = false;
             bool hitBlockerInZone = false;
-
-            if (vehicles != null)
-            {
-                for (int i = 0; i < vehicles.Count; i++)
-                {
-                    if (vehicles[i] is IRoutedRoadVehicle rv && IsVehicleInPhase(rv, phase))
-                    {
-                        totalPhasePcuOnLane += RoadVehicleExtensions.GetPcuWeight(rv);
-                    }
-                }
-            }
+            bool servableEmergency = false;
+            bool servableBus = false;
 
             for (int i = 0; i < StopZoneScratch.Count; i++)
             {
@@ -234,12 +243,12 @@ namespace SmartCityTraffic.Algorithms
 
                 if (RoadVehicleExtensions.IsEmergency(rv))
                 {
-                    hasEmergency = true;
+                    servableEmergency = true;
                 }
 
                 if (RoadVehicleExtensions.IsBus(rv))
                 {
-                    hasBus = true;
+                    servableBus = true;
                 }
 
                 if (rv.Speed <= queueSpeedThresh || rv.IsStopped)
@@ -252,24 +261,30 @@ namespace SmartCityTraffic.Algorithms
             float servableOccupancy = Mathf.Clamp01(servableOccMeters / stopZoneLen);
             bool hasUnblockedServable = servableQueue > 0 || hasServableInStopZone || phaseVehicleCountOnLane > 0;
             int servableVehicleCount = hitBlockerInZone ? servableInZoneCount : phaseVehicleCountOnLane;
-            float servableTotalPcu = hitBlockerInZone ? servableInZonePcu : totalPhasePcuOnLane;
+            float servableTotalPcu = hitBlockerInZone ? servableInZonePcu : phasePcuTotalOnLane;
+
+            if (!hitBlockerInZone)
+            {
+                servableEmergency |= phaseHasEmergencyOnLane;
+                servableBus |= phaseHasBusOnLane;
+            }
 
             float blockerClearanceBoost = 0f;
             if (head != null && IsVehicleInPhase(head, phase) && IsSharedLaneAcrossPhases(controller, lane))
             {
-                int blockedBehindCount = 0;
+                float blockedBehindPcu = 0f;
                 for (int i = 1; i < StopZoneScratch.Count; i++)
                 {
                     IRoutedRoadVehicle rv = StopZoneScratch[i];
                     if (!IsVehicleInPhase(rv, phase) && (rv.Speed <= queueSpeedThresh || rv.IsStopped))
                     {
-                        blockedBehindCount++;
+                        blockedBehindPcu += RoadVehicleExtensions.GetPcuWeight(rv);
                     }
                 }
 
-                if (blockedBehindCount > 0)
+                if (blockedBehindPcu > 0f)
                 {
-                    blockerClearanceBoost = BlockerClearanceWeight * blockedBehindCount;
+                    blockerClearanceBoost = BlockerClearanceWeight * blockedBehindPcu;
                 }
             }
 
@@ -291,7 +306,6 @@ namespace SmartCityTraffic.Algorithms
                 usedLegacyTelemetry = false,
                 servableQueue = servableQueue,
                 servableQueuePcu = servableQueuePcu,
-                servableTotalPcu = servableTotalPcu,
                 servableOccupancy = servableOccupancy,
                 scaledArrivalRate = scaledArrival,
                 maxWaitSeconds = phaseMaxWait,
@@ -300,10 +314,11 @@ namespace SmartCityTraffic.Algorithms
                 hasVehiclesForPhase = hasVehiclesForPhase,
                 hasServableInStopZone = hasServableInStopZone,
                 hasUnblockedServableDemand = hasUnblockedServable,
-                hasEmergencyVehicle = hasEmergency,
-                hasBusPriority = hasBus,
                 isLaneEmpty = isLaneEmpty,
-                servableVehicleCount = servableVehicleCount
+                servableVehicleCount = servableVehicleCount,
+                servableTotalPcu = servableTotalPcu,
+                hasEmergencyVehicle = servableEmergency,
+                hasBusPriority = servableBus
             };
         }
 
@@ -312,7 +327,7 @@ namespace SmartCityTraffic.Algorithms
             SignalPhase phase,
             JunctionConnector targetConnector)
         {
-            return Mathf.RoundToInt(CountUnblockedConnectorInternal(lane, phase, targetConnector, usePcu: false));
+            return CountUnblockedConnectorDemand(lane, phase, targetConnector, out _);
         }
 
         public static float ComputeUnblockedConnectorPcu(
@@ -320,24 +335,26 @@ namespace SmartCityTraffic.Algorithms
             SignalPhase phase,
             JunctionConnector targetConnector)
         {
-            return CountUnblockedConnectorInternal(lane, phase, targetConnector, usePcu: true);
+            CountUnblockedConnectorDemand(lane, phase, targetConnector, out float pcuTotal);
+            return pcuTotal;
         }
 
-        private static float CountUnblockedConnectorInternal(
+        public static int CountUnblockedConnectorDemand(
             LaneSegment lane,
             SignalPhase phase,
             JunctionConnector targetConnector,
-            bool usePcu)
+            out float pcuTotal)
         {
+            pcuTotal = 0f;
             if (lane == null || phase == null || targetConnector == null)
             {
-                return 0f;
+                return 0;
             }
 
             IReadOnlyList<IRoadVehicle> vehicles = lane.Vehicles;
             if (vehicles == null || vehicles.Count == 0)
             {
-                return 0f;
+                return 0;
             }
 
             float length = lane.TotalLength;
@@ -350,7 +367,8 @@ namespace SmartCityTraffic.Algorithms
             float stopStart = Mathf.Max(0f, length - stopWindow);
 
             ConnectorZoneScratch.Clear();
-            float outsideZoneMatches = 0f;
+            int outsideZoneMatches = 0;
+            float outsideZonePcu = 0f;
 
             for (int i = 0; i < vehicles.Count; i++)
             {
@@ -360,7 +378,6 @@ namespace SmartCityTraffic.Algorithms
                     continue;
                 }
 
-                float weight = usePcu ? RoadVehicleExtensions.GetPcuWeight(rv) : 1.0f;
                 float dist = rv.DistanceAlongLane;
                 if (dist >= stopStart && dist <= length + 0.5f)
                 {
@@ -368,7 +385,8 @@ namespace SmartCityTraffic.Algorithms
                 }
                 else if (rv.UpcomingConnector == targetConnector)
                 {
-                    outsideZoneMatches += weight;
+                    outsideZoneMatches++;
+                    outsideZonePcu += RoadVehicleExtensions.GetPcuWeight(rv);
                 }
             }
 
@@ -378,10 +396,10 @@ namespace SmartCityTraffic.Algorithms
             if (head != null && head.UpcomingConnector != null && !phase.ContainsConnector(head.UpcomingConnector))
             {
                 ConnectorZoneScratch.Clear();
-                return 0f;
+                return 0;
             }
 
-            float total = 0f;
+            int count = 0;
             bool hitBlocker = false;
             for (int i = 0; i < ConnectorZoneScratch.Count; i++)
             {
@@ -399,17 +417,19 @@ namespace SmartCityTraffic.Algorithms
 
                 if (rv.UpcomingConnector == targetConnector)
                 {
-                    total += usePcu ? RoadVehicleExtensions.GetPcuWeight(rv) : 1.0f;
+                    count++;
+                    pcuTotal += RoadVehicleExtensions.GetPcuWeight(rv);
                 }
             }
 
             if (!hitBlocker)
             {
-                total += outsideZoneMatches;
+                count += outsideZoneMatches;
+                pcuTotal += outsideZonePcu;
             }
 
             ConnectorZoneScratch.Clear();
-            return total;
+            return count;
         }
 
         public static bool IsVehicleInPhase(IRoutedRoadVehicle rv, SignalPhase phase)

@@ -17,6 +17,29 @@ namespace SmartCityTraffic.Editor
         public const float AsphaltY = 0.00f;
         public const float MarkingY = 0.015f;
 
+        [Serializable]
+        private class OsmBuildingFile
+        {
+            public List<OsmBuildingRecord> buildings;
+        }
+
+        [Serializable]
+        private class OsmBuildingRecord
+        {
+            public string id;
+            public string name;
+            public float height;
+            public int style;
+            public List<OsmPointXZ> points;
+        }
+
+        [Serializable]
+        private class OsmPointXZ
+        {
+            public float x;
+            public float z;
+        }
+
         private sealed class MeshBuilderBuffer
         {
             public readonly string name;
@@ -48,7 +71,6 @@ namespace SmartCityTraffic.Editor
                 uvs.Add(uv2);
                 uvs.Add(uv3);
 
-                // Ensure triangle winding matches requested normal
                 Vector3 cross = Vector3.Cross(v1 - v0, v2 - v0);
                 if (Vector3.Dot(cross, normal) >= 0f)
                 {
@@ -126,8 +148,8 @@ namespace SmartCityTraffic.Editor
             public Vector3 outwardDir;
             public Vector3 rightDir;
             public float halfRoadWidth;
-            public Vector3 trailingCorner; // +right (smaller angle)
-            public Vector3 leadingCorner;  // -right (larger angle)
+            public Vector3 trailingCorner;
+            public Vector3 leadingCorner;
         }
 
         private struct BuildingFootprint
@@ -166,7 +188,6 @@ namespace SmartCityTraffic.Editor
             MeshBuilderBuffer markWhiteBuf = new MeshBuilderBuffer("Mesh_Markings_White");
             MeshBuilderBuffer markYellowBuf = new MeshBuilderBuffer("Mesh_Markings_Yellow");
 
-            // 1. District ground plane (kept below BengalureMapOverlay Y=-0.10 in BengaluruCBD mode)
             bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
             if (isBengaluru)
             {
@@ -178,14 +199,14 @@ namespace SmartCityTraffic.Editor
                 AddFlatGroundQuad(groundBuf, -210f, 210f, -140f, 150f, GroundY);
             }
 
-            // 2. Corridors: asphalt, curbs, sidewalks, lane markings
+            // 2. Corridors: miter-smoothed asphalt, curbs, sidewalks, lane markings
             BuildCorridorGeometry(graph, asphaltBuf, curbBuf, sidewalkBuf, markWhiteBuf, markYellowBuf);
 
-            // 3. Intersections & Roundabout RB_1: asphalt decks, curb returns, roundabout island, crosswalks, arrows
+            // 3. Intersections, degree-2 bridges, and roundabouts (zero gaps/splits!)
             BuildIntersectionAndRoundaboutGeometry(graph, asphaltBuf, curbBuf, sidewalkBuf, grassBuf, markWhiteBuf);
 
-            // 4. Persist all procedural meshes into SmartCity_Meshes.asset
-            List<Mesh> persistedMeshes = new List<Mesh>(8);
+            // 4. Real 3D OSM Bengaluru CBD Buildings (batched by facade style) OR compact district buildings
+            List<Mesh> persistedMeshes = new List<Mesh>(14);
             Mesh groundMesh = RegisterMesh(groundBuf, persistedMeshes);
             Mesh asphaltMesh = RegisterMesh(asphaltBuf, persistedMeshes);
             Mesh curbMesh = RegisterMesh(curbBuf, persistedMeshes);
@@ -193,6 +214,34 @@ namespace SmartCityTraffic.Editor
             Mesh grassMesh = RegisterMesh(grassBuf, persistedMeshes);
             Mesh whiteMarkMesh = RegisterMesh(markWhiteBuf, persistedMeshes);
             Mesh yellowMarkMesh = RegisterMesh(markYellowBuf, persistedMeshes);
+
+            List<MeshBuilderBuffer> realBuildingFacadeBufs = null;
+            MeshBuilderBuffer realBuildingRoofBuf = null;
+            if (isBengaluru)
+            {
+                BuildRealBengaluruOsmBuildings(graph, assets, out realBuildingFacadeBufs, out realBuildingRoofBuf);
+            }
+
+            List<Mesh> realFacadeMeshes = new List<Mesh>(4);
+            Mesh realRoofMesh = null;
+            if (realBuildingFacadeBufs != null)
+            {
+                for (int i = 0; i < realBuildingFacadeBufs.Count; i++)
+                {
+                    if (realBuildingFacadeBufs[i].vertices.Count > 0)
+                    {
+                        realFacadeMeshes.Add(RegisterMesh(realBuildingFacadeBufs[i], persistedMeshes));
+                    }
+                    else
+                    {
+                        realFacadeMeshes.Add(null);
+                    }
+                }
+            }
+            if (realBuildingRoofBuf != null && realBuildingRoofBuf.vertices.Count > 0)
+            {
+                realRoofMesh = RegisterMesh(realBuildingRoofBuf, persistedMeshes);
+            }
 
             PersistMeshesAsset(persistedMeshes, meshesAssetPath);
 
@@ -204,13 +253,158 @@ namespace SmartCityTraffic.Editor
             CreateMeshObject("RoadMarkings_White", root, whiteMarkMesh, assets.markWhite, false);
             CreateMeshObject("RoadMarkings_Yellow", root, yellowMarkMesh, assets.markYellow, false);
 
-            // 5. Props, Streetlights, Road Signs, Greenery & Urban Buildings (zero colliders!)
             Transform propsRoot = CreateContainer("StreetProps", root);
             Transform buildingsRoot = CreateContainer("UrbanBuildings", root);
 
+            if (isBengaluru)
+            {
+                for (int i = 0; i < realFacadeMeshes.Count; i++)
+                {
+                    if (realFacadeMeshes[i] != null)
+                    {
+                        Material mat = assets.buildingFacades != null && assets.buildingFacades.Length > 0
+                            ? assets.buildingFacades[i % assets.buildingFacades.Length]
+                            : assets.curb;
+                        CreateMeshObject($"BengaluruBuildings_Style{i}", buildingsRoot, realFacadeMeshes[i], mat, true);
+                    }
+                }
+                if (realRoofMesh != null)
+                {
+                    CreateMeshObject("BengaluruBuildings_Roofs", buildingsRoot, realRoofMesh, assets.buildingTrim != null ? assets.buildingTrim : assets.curb, false);
+                }
+            }
+            else
+            {
+                PlaceUrbanBuildings(graph, assets, buildingsRoot);
+            }
+
             PlaceRoundaboutIslandProps(graph, assets, propsRoot);
             PlaceStreetLightsAndSignsAndFurniture(graph, assets, propsRoot);
-            PlaceUrbanBuildings(graph, assets, buildingsRoot);
+        }
+
+        private static void BuildRealBengaluruOsmBuildings(
+            RoadGraph graph,
+            SmartCityAssetBundle assets,
+            out List<MeshBuilderBuffer> facadeBufs,
+            out MeshBuilderBuffer roofBuf)
+        {
+            int styleCount = assets.buildingFacades != null && assets.buildingFacades.Length > 0
+                ? Mathf.Min(assets.buildingFacades.Length, 4)
+                : 4;
+            facadeBufs = new List<MeshBuilderBuffer>(styleCount);
+            for (int s = 0; s < styleCount; s++)
+            {
+                facadeBufs.Add(new MeshBuilderBuffer($"Mesh_BengaluruBuildings_Style{s}"));
+            }
+            roofBuf = new MeshBuilderBuffer("Mesh_BengaluruBuildings_Roofs");
+
+            TextAsset buildingsAsset = Resources.Load<TextAsset>("Data/bengaluru_cbd_buildings");
+            if (buildingsAsset == null)
+            {
+                Debug.LogWarning("[ProceduralStreetscapeMeshBuilder] Resources/Data/bengaluru_cbd_buildings.json not found. Run fetch_bengaluru_buildings.py to import real OSM 3D Bengaluru CBD buildings (random placeholder cubes disabled).");
+                return;
+            }
+
+            OsmBuildingFile file = JsonUtility.FromJson<OsmBuildingFile>(buildingsAsset.text);
+            if (file == null || file.buildings == null || file.buildings.Count == 0)
+            {
+                return;
+            }
+
+            List<ClearanceSample> roadClearances = BuildRoadClearanceSamples(graph);
+            float baseY = -0.10f;
+            int extrudedCount = 0;
+
+            for (int i = 0; i < file.buildings.Count; i++)
+            {
+                OsmBuildingRecord rec = file.buildings[i];
+                if (rec == null || rec.points == null || rec.points.Count < 3)
+                {
+                    continue;
+                }
+
+                List<Vector2> poly = new List<Vector2>(rec.points.Count);
+                Vector2 centroid = Vector2.zero;
+                for (int p = 0; p < rec.points.Count; p++)
+                {
+                    Vector2 pt = new Vector2(rec.points[p].x, rec.points[p].z);
+                    if (poly.Count == 0 || (poly[poly.Count - 1] - pt).sqrMagnitude > 0.25f)
+                    {
+                        poly.Add(pt);
+                        centroid += pt;
+                    }
+                }
+
+                if (poly.Count >= 3 && (poly[0] - poly[poly.Count - 1]).sqrMagnitude < 0.25f)
+                {
+                    centroid -= poly[poly.Count - 1];
+                    poly.RemoveAt(poly.Count - 1);
+                }
+
+                if (poly.Count < 3) continue;
+                centroid /= poly.Count;
+
+                // Ensure building footprint does not sit inside an active road carriageway
+                bool overlapsRoad = false;
+                for (int rc = 0; rc < roadClearances.Count; rc++)
+                {
+                    ClearanceSample s = roadClearances[rc];
+                    float r = s.minClearRadius * 0.72f;
+                    if ((s.pos - centroid).sqrMagnitude < r * r)
+                    {
+                        overlapsRoad = true;
+                        break;
+                    }
+                }
+                if (overlapsRoad) continue;
+
+                // Ensure consistent CCW winding in XZ
+                float signedArea = 0f;
+                for (int p = 0; p < poly.Count; p++)
+                {
+                    Vector2 a = poly[p];
+                    Vector2 b = poly[(p + 1) % poly.Count];
+                    signedArea += a.x * b.y - b.x * a.y;
+                }
+                if (signedArea < 0f)
+                {
+                    poly.Reverse();
+                }
+
+                float height = Mathf.Clamp(rec.height > 1f ? rec.height : 12f, 5f, 110f);
+                float topY = baseY + height;
+                MeshBuilderBuffer wallBuf = facadeBufs[Mathf.Abs(rec.style) % styleCount];
+
+                // Extrude exterior vertical walls
+                for (int p = 0; p < poly.Count; p++)
+                {
+                    Vector2 a = poly[p];
+                    Vector2 b = poly[(p + 1) % poly.Count];
+                    float edgeLen = Vector2.Distance(a, b);
+                    if (edgeLen < 0.2f) continue;
+
+                    // Outward normal for CCW polygon in XZ: edge dir (dx, dz) -> outward right normal (dz, -dx)
+                    Vector2 d = (b - a) / edgeLen;
+                    Vector3 normal = new Vector3(d.y, 0f, -d.x);
+
+                    Vector3 v0 = new Vector3(a.x, baseY, a.y);
+                    Vector3 v1 = new Vector3(a.x, topY, a.y);
+                    Vector3 v2 = new Vector3(b.x, topY, b.y);
+                    Vector3 v3 = new Vector3(b.x, baseY, b.y);
+
+                    float uSpan = edgeLen * 0.12f;
+                    float vSpan = height * 0.12f;
+                    wallBuf.AddQuad(v0, v1, v2, v3,
+                        new Vector2(0f, 0f), new Vector2(0f, vSpan), new Vector2(uSpan, vSpan), new Vector2(uSpan, 0f),
+                        normal);
+                }
+
+                // Triangulate real polygon roof
+                TriangulatePolygonXZ(poly, roofBuf, topY);
+                extrudedCount++;
+            }
+
+            Debug.Log($"[ProceduralStreetscapeMeshBuilder] Extruded {extrudedCount} real OpenStreetMap 3D Bengaluru CBD buildings.");
         }
 
         private static void BuildCorridorGeometry(
@@ -237,11 +431,13 @@ namespace SmartCityTraffic.Editor
                 Vector3[] basePts = cor.trimmedCenterlinePoints;
                 float halfW = cor.roadWidth * 0.5f;
 
-                // Extend asphalt ends slightly into intersections so there are zero hairline gaps
-                bool startIsJunction = graph.GetIntersection(cor.fromNodeId) != null;
-                bool endIsJunction = graph.GetIntersection(cor.toNodeId) != null;
+                IntersectionNode fromNode = graph.GetIntersection(cor.fromNodeId);
+                IntersectionNode toNode = graph.GetIntersection(cor.toNodeId);
 
-                Vector3[] asphaltPts = ExtendEndpointsForAsphalt(basePts, startIsJunction ? 1.15f : 0f, endIsJunction ? 1.15f : 0f);
+                float extStart = fromNode != null ? (fromNode.clearanceRadius > 0.2f ? 1.85f : 0.45f) : 0f;
+                float extEnd = toNode != null ? (toNode.clearanceRadius > 0.2f ? 1.85f : 0.45f) : 0f;
+
+                Vector3[] asphaltPts = ExtendEndpointsForAsphalt(basePts, extStart, extEnd);
                 AppendHorizontalRibbon(asphaltBuf, asphaltPts, -halfW, halfW, AsphaltY, 0.25f);
 
                 // Curbs and sidewalks along both edges of the trimmed corridor
@@ -255,11 +451,9 @@ namespace SmartCityTraffic.Editor
 
                 if (!cor.isOneWay)
                 {
-                    // Double yellow centerlines
                     AppendHorizontalRibbon(markYellowBuf, basePts, -0.20f, -0.08f, MarkingY, 1f);
                     AppendHorizontalRibbon(markYellowBuf, basePts, 0.08f, 0.20f, MarkingY, 1f);
 
-                    // Dashed lane dividers for 2-lane-per-direction arterials
                     if (cor.lanesPerDirection >= 2)
                     {
                         AppendDashedLine(markWhiteBuf, basePts, cor.laneWidth, 0.14f, 3.0f, 4.5f, MarkingY);
@@ -268,7 +462,6 @@ namespace SmartCityTraffic.Editor
                 }
                 else
                 {
-                    // 1-way multi-lane dashed dividers
                     if (cor.lanesPerDirection >= 2)
                     {
                         for (int d = 1; d < cor.lanesPerDirection; d++)
@@ -278,7 +471,6 @@ namespace SmartCityTraffic.Editor
                         }
                     }
 
-                    // Prominent one-way road-surface directional chevrons/arrows
                     PlaceOneWaySurfaceArrows(markWhiteBuf, cor);
                 }
             }
@@ -314,7 +506,12 @@ namespace SmartCityTraffic.Editor
                 else if (isBengaluru)
                 {
                     List<JunctionArmInfo> arms = GatherJunctionArms(graph, node);
-                    if (arms.Count >= 3 || node.isSignalized || node.intersectionType == IntersectionType.Roundabout)
+                    if (arms.Count == 2 && !node.isSignalized && node.intersectionType != IntersectionType.Roundabout)
+                    {
+                        // Seamless mitered bridge at degree-2 connector nodes (zero mid-road gaps!)
+                        BuildDegree2AsphaltBridge(node, arms[0], arms[1], asphaltBuf);
+                    }
+                    else if (arms.Count >= 2)
                     {
                         BuildSignalizedIntersectionDeck(graph, node, asphaltBuf, curbBuf, sidewalkBuf);
                     }
@@ -337,6 +534,25 @@ namespace SmartCityTraffic.Editor
             }
         }
 
+        private static void BuildDegree2AsphaltBridge(
+            IntersectionNode node,
+            JunctionArmInfo a,
+            JunctionArmInfo b,
+            MeshBuilderBuffer asphaltBuf)
+        {
+            // Fill the exact quad + center fan between the two incident road mouths so bends & width transitions never crack
+            Vector3 c = new Vector3(node.centerPosition.x, AsphaltY - 0.002f, node.centerPosition.z);
+            Vector3 a0 = new Vector3(a.trailingCorner.x, AsphaltY - 0.002f, a.trailingCorner.z);
+            Vector3 a1 = new Vector3(a.leadingCorner.x, AsphaltY - 0.002f, a.leadingCorner.z);
+            Vector3 b0 = new Vector3(b.trailingCorner.x, AsphaltY - 0.002f, b.trailingCorner.z);
+            Vector3 b1 = new Vector3(b.leadingCorner.x, AsphaltY - 0.002f, b.leadingCorner.z);
+
+            asphaltBuf.AddTriangle(c, a1, a0, Vector3.up);
+            asphaltBuf.AddTriangle(c, b0, a1, Vector3.up);
+            asphaltBuf.AddTriangle(c, b1, b0, Vector3.up);
+            asphaltBuf.AddTriangle(c, a0, b1, Vector3.up);
+        }
+
         private static void BuildRoundaboutGeometry(
             RoadGraph graph,
             IntersectionNode rbNode,
@@ -347,23 +563,19 @@ namespace SmartCityTraffic.Editor
             MeshBuilderBuffer markWhiteBuf)
         {
             Vector3 c = rbNode.centerPosition;
-            const float innerR = CityTopologyBuilder.RoundaboutCenterIslandRadius; // 10.0
-            const float outerR = CityTopologyBuilder.RoundaboutOuterApronRadius;   // 17.5
+            const float innerR = CityTopologyBuilder.RoundaboutCenterIslandRadius;
+            const float outerR = CityTopologyBuilder.RoundaboutOuterApronRadius;
             const int segs = 64;
 
-            // Asphalt circulating ring
             AppendAnnulus(asphaltBuf, c, innerR - 0.1f, outerR + 0.15f, AsphaltY, segs);
 
-            // Center island curb apron (9.4 .. 10.0), grass mound (3.6 .. 9.45), central plaza (0 .. 3.65)
             AppendAnnulus(curbBuf, c, 9.4f, innerR, CurbHeight + 0.01f, segs);
             AppendCylindricalWall(curbBuf, c, innerR, AsphaltY, CurbHeight + 0.01f, segs, outwardNormal: true);
             AppendAnnulus(grassBuf, c, 3.55f, 9.45f, 0.22f, segs);
             AppendAnnulus(sidewalkBuf, c, 0f, 3.65f, 0.24f, 32);
 
-            // Circulating lane edge markings
             AppendAnnulus(markWhiteBuf, c, innerR + 0.16f, innerR + 0.30f, MarkingY, segs);
 
-            // Outer roundabout curb & sidewalk between the 4 arm mouths
             List<JunctionArmInfo> arms = GatherJunctionArms(graph, rbNode);
             if (arms.Count > 0)
             {
@@ -392,10 +604,7 @@ namespace SmartCityTraffic.Editor
                             arcPts[s] = new Vector3(c.x + outerR * Mathf.Cos(ang), 0f, c.z + outerR * Mathf.Sin(ang));
                         }
 
-                        // Curb & sidewalk on outer edge (normal points outward from roundabout, so "left" of CCW arc is inward, "right" is outward!)
                         AppendCurbAndSidewalkStripFromEdge(curbBuf, sidewalkBuf, arcPts, outwardIsRight: true);
-
-                        // Outer white edge marking inside asphalt ring
                         AppendAnnulusArc(markWhiteBuf, c, outerR - 0.30f, outerR - 0.16f, startAng, endAng, MarkingY, arcSteps);
                     }
                 }
@@ -425,7 +634,6 @@ namespace SmartCityTraffic.Editor
                 perimeter.Add(a.trailingCorner);
                 perimeter.Add(a.leadingCorner);
 
-                // Compute curved curb return from a.leadingCorner to b.trailingCorner
                 float angleSpan = b.angleRad - a.angleRad;
                 while (angleSpan <= 0f)
                 {
@@ -436,14 +644,12 @@ namespace SmartCityTraffic.Editor
                 Vector3 p2 = b.trailingCorner;
                 Vector3[] cornerCurve;
 
-                if (angleSpan > 2.40f)
+                if (angleSpan > 2.45f)
                 {
-                    // Flat side of a T-junction: straight curb/sidewalk across the top
                     cornerCurve = new[] { p0, Vector3.Lerp(p0, p2, 0.5f), p2 };
                 }
                 else
                 {
-                    // Quadratic Bezier fillet along inward arm tangents (-a.outwardDir, -b.outwardDir)
                     Vector3 t0 = -a.outwardDir;
                     Vector3 t1 = -b.outwardDir;
                     Vector3 controlPt = ComputeLineIntersectionXZ(p0, t0, p2, t1);
@@ -471,21 +677,30 @@ namespace SmartCityTraffic.Editor
                     perimeter.Add(cornerCurve[s]);
                 }
 
-                // Extrude curb & sidewalk along the corner curve (moving CCW around junction: outside is to the RIGHT of curve tangent? Let's check!)
-                // From a.leadingCorner to b.trailingCorner moves CCW around node.centerPosition;
-                // tangent points CCW, so right-hand vector points OUTWARD away from junction center!
                 AppendCurbAndSidewalkStripFromEdge(curbBuf, sidewalkBuf, cornerCurve, outwardIsRight: true);
             }
 
-            // Triangulate star-convex intersection asphalt deck around node.centerPosition
-            Vector3 center = new Vector3(node.centerPosition.x, AsphaltY, node.centerPosition.z);
+            Vector3 center = new Vector3(node.centerPosition.x, AsphaltY - 0.001f, node.centerPosition.z);
             for (int p = 0; p < perimeter.Count; p++)
             {
                 Vector3 v1 = perimeter[p];
                 Vector3 v2 = perimeter[(p + 1) % perimeter.Count];
-                v1.y = AsphaltY;
-                v2.y = AsphaltY;
+                v1.y = AsphaltY - 0.001f;
+                v2.y = AsphaltY - 0.001f;
                 asphaltBuf.AddTriangle(center, v2, v1, Vector3.up);
+            }
+
+            // Guarantee full solid asphalt bridge from every arm mouth straight into junction center
+            for (int k = 0; k < arms.Count; k++)
+            {
+                JunctionArmInfo a = arms[k];
+                Vector3 m0 = new Vector3(a.trailingCorner.x, AsphaltY - 0.0015f, a.trailingCorner.z);
+                Vector3 m1 = new Vector3(a.leadingCorner.x, AsphaltY - 0.0015f, a.leadingCorner.z);
+                Vector3 c0 = center + a.rightDir * (a.halfRoadWidth * 0.7f);
+                Vector3 c1 = center - a.rightDir * (a.halfRoadWidth * 0.7f);
+                c0.y = AsphaltY - 0.0015f;
+                c1.y = AsphaltY - 0.0015f;
+                asphaltBuf.AddQuad(m0, c0, c1, m1, Vector2.zero, Vector2.up, Vector2.one, Vector2.right, Vector3.up);
             }
         }
 
@@ -508,7 +723,6 @@ namespace SmartCityTraffic.Editor
                 Vector3 endTan = FlatNormalized(lane.EndTangent);
                 Vector3 right = new Vector3(endTan.z, 0f, -endTan.x);
 
-                // Stop bar (solid white) for signalized junctions, Yield bar (dashed) for RB_1
                 if (node.isSignalized)
                 {
                     Vector3 barCenter = endPos - endTan * 0.55f;
@@ -524,7 +738,6 @@ namespace SmartCityTraffic.Editor
                     }
                 }
 
-                // Directional lane arrow ~10.5 m before stop bar
                 if (lane.TotalLength >= 15.0f)
                 {
                     lane.SampleAtDistance(lane.TotalLength - 10.5f, out Vector3 arrowPos, out Vector3 arrowTan);
@@ -534,7 +747,6 @@ namespace SmartCityTraffic.Editor
                     AddLaneTurnArrow(markWhiteBuf, arrowPos, arrowTan, arrowRight, hasStraight, hasLeft, hasRight, MarkingY);
                 }
 
-                // Zebra crosswalk just past the stop bar (only for signalized intersections)
                 if (node.isSignalized)
                 {
                     Vector3 xwalkCenter = endPos + endTan * 1.15f;
@@ -547,7 +759,6 @@ namespace SmartCityTraffic.Editor
                 }
             }
 
-            // Also draw crosswalk stripes across outgoing lanes at signalized junctions so the whole road mouth is zebra-striped
             if (node.isSignalized && node.outgoingLanes != null)
             {
                 for (int i = 0; i < node.outgoingLanes.Count; i++)
@@ -597,7 +808,6 @@ namespace SmartCityTraffic.Editor
                     tan = FlatNormalized(tan);
                     Vector3 right = new Vector3(tan.z, 0f, -tan.x);
 
-                    // Sleek elongated 3.4 m MUTCD one-way lane arrow (shaft 0.32 m wide, notched chevron head)
                     AddArrowQuad(markWhiteBuf, pos, tan, right, -0.16f, 0.16f, -1.70f, 0.48f, y);
                     AddStraightArrowHead(markWhiteBuf, pos, tan, right, 1.70f, 0.20f, 0.48f, 0.64f, 0.16f, y);
                 }
@@ -621,46 +831,21 @@ namespace SmartCityTraffic.Editor
 
             if (straight)
             {
-                // Full straight shaft (0.28 m wide) seamlessly joined to notched MUTCD arrowhead
                 AddArrowQuad(buf, center, fwd, right, -0.14f, 0.14f, -1.60f, 0.45f, y);
                 AddStraightArrowHead(buf, center, fwd, right, 1.65f, 0.25f, 0.45f, 0.58f, 0.14f, y);
 
-                if (left)
-                {
-                    AddCombinedTurnBranch(buf, center, fwd, right, -1f, y);
-                }
-
-                if (rightTurn)
-                {
-                    AddCombinedTurnBranch(buf, center, fwd, right, 1f, y);
-                }
-
+                if (left) AddCombinedTurnBranch(buf, center, fwd, right, -1f, y);
+                if (rightTurn) AddCombinedTurnBranch(buf, center, fwd, right, 1f, y);
                 return;
             }
 
-            // Pure Left / Pure Right (or dual Left+Right fork without straight): shared stem + smooth 90 deg curved bend
             AddArrowQuad(buf, center, fwd, right, -0.14f, 0.14f, -1.55f, -0.25f, y);
-
-            if (left)
-            {
-                AddPureTurnArm(buf, center, fwd, right, -1f, y);
-            }
-
-            if (rightTurn)
-            {
-                AddPureTurnArm(buf, center, fwd, right, 1f, y);
-            }
+            if (left) AddPureTurnArm(buf, center, fwd, right, -1f, y);
+            if (rightTurn) AddPureTurnArm(buf, center, fwd, right, 1f, y);
         }
 
-        private static void AddPureTurnArm(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            Vector3 fwd,
-            Vector3 right,
-            float sideSign,
-            float y)
+        private static void AddPureTurnArm(MeshBuilderBuffer buf, Vector3 center, Vector3 fwd, Vector3 right, float sideSign, float y)
         {
-            // Smooth 3-segment bend (0 -> 30 -> 60 -> 90 deg) from (0, -0.25) to (sideSign * 0.68, +0.45) + short neck
             const float rx = 0.68f;
             const float rz = 0.70f;
             const float startZ = -0.25f;
@@ -676,7 +861,6 @@ namespace SmartCityTraffic.Editor
 
             AddMiteredRibbon2D(buf, center, fwd, right, spine, 0.14f, y);
 
-            // Crisp lateral arrowhead with zero protruding top stub
             Vector3 tip = ArrowPt(center, fwd, right, sideSign * 1.28f, 0.45f, y);
             Vector3 topWing = ArrowPt(center, fwd, right, sideSign * 0.58f, 0.45f + 0.46f, y);
             Vector3 botWing = ArrowPt(center, fwd, right, sideSign * 0.58f, 0.45f - 0.46f, y);
@@ -688,13 +872,7 @@ namespace SmartCityTraffic.Editor
             buf.AddTriangle(botInner, tip, botWing, Vector3.up);
         }
 
-        private static void AddCombinedTurnBranch(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            Vector3 fwd,
-            Vector3 right,
-            float sideSign,
-            float y)
+        private static void AddCombinedTurnBranch(MeshBuilderBuffer buf, Vector3 center, Vector3 fwd, Vector3 right, float sideSign, float y)
         {
             Vector2 b0 = new Vector2(0f, -0.50f);
             Vector2 b1 = new Vector2(sideSign * 0.34f, 0.00f);
@@ -749,16 +927,7 @@ namespace SmartCityTraffic.Editor
             buf.AddTriangle(rightInner, tip, rightWing, Vector3.up);
         }
 
-        private static void AddArrowQuad(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            Vector3 fwd,
-            Vector3 right,
-            float xMin,
-            float xMax,
-            float zMin,
-            float zMax,
-            float y)
+        private static void AddArrowQuad(MeshBuilderBuffer buf, Vector3 center, Vector3 fwd, Vector3 right, float xMin, float xMax, float zMin, float zMax, float y)
         {
             Vector3 v0 = ArrowPt(center, fwd, right, xMin, zMin, y);
             Vector3 v1 = ArrowPt(center, fwd, right, xMin, zMax, y);
@@ -767,20 +936,9 @@ namespace SmartCityTraffic.Editor
             buf.AddQuad(v0, v1, v2, v3, Vector2.zero, Vector2.up, Vector2.one, Vector2.right, Vector3.up);
         }
 
-        private static void AddMiteredRibbon2D(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            Vector3 fwd,
-            Vector3 right,
-            Vector2[] spine,
-            float halfWidth,
-            float y)
+        private static void AddMiteredRibbon2D(MeshBuilderBuffer buf, Vector3 center, Vector3 fwd, Vector3 right, Vector2[] spine, float halfWidth, float y)
         {
-            if (spine == null || spine.Length < 2)
-            {
-                return;
-            }
-
+            if (spine == null || spine.Length < 2) return;
             int count = spine.Length;
             Vector3[] leftPts = new Vector3[count];
             Vector3[] rightPts = new Vector3[count];
@@ -790,16 +948,8 @@ namespace SmartCityTraffic.Editor
                 Vector2 tIn = i > 0 ? (spine[i] - spine[i - 1]).normalized : (spine[1] - spine[0]).normalized;
                 Vector2 tOut = i < count - 1 ? (spine[i + 1] - spine[i]).normalized : (spine[count - 1] - spine[count - 2]).normalized;
                 Vector2 tAvg = (tIn + tOut);
-                if (tAvg.sqrMagnitude < 1e-6f)
-                {
-                    tAvg = tOut;
-                }
-                else
-                {
-                    tAvg.Normalize();
-                }
+                tAvg = tAvg.sqrMagnitude < 1e-6f ? tOut : tAvg.normalized;
 
-                // 2D right normal of tangent (tx, tz) in (xRight, zFwd) space is (tz, -tx)
                 Vector2 miterNorm = new Vector2(tAvg.y, -tAvg.x);
                 Vector2 refNorm = new Vector2(tOut.y, -tOut.x);
                 float cosAngle = Mathf.Max(0.5f, Vector2.Dot(miterNorm, refNorm));
@@ -820,36 +970,20 @@ namespace SmartCityTraffic.Editor
 
         private static Vector3 ArrowPt(Vector3 center, Vector3 fwd, Vector3 right, float xRight, float zFwd, float y)
         {
-            return new Vector3(
-                center.x + right.x * xRight + fwd.x * zFwd,
-                y,
-                center.z + right.z * xRight + fwd.z * zFwd);
+            return new Vector3(center.x + right.x * xRight + fwd.x * zFwd, y, center.z + right.z * xRight + fwd.z * zFwd);
         }
 
-        private static void DetermineLaneTurns(
-            IntersectionNode node,
-            LaneSegment lane,
-            out bool hasStraight,
-            out bool hasLeft,
-            out bool hasRight)
+        private static void DetermineLaneTurns(IntersectionNode node, LaneSegment lane, out bool hasStraight, out bool hasLeft, out bool hasRight)
         {
             hasStraight = false;
             hasLeft = false;
             hasRight = false;
-
-            if (node == null || lane == null)
-            {
-                return;
-            }
+            if (node == null || lane == null) return;
 
             for (int i = 0; i < lane.outgoingConnectors.Count; i++)
             {
                 JunctionConnector c = lane.outgoingConnectors[i];
-                if (c == null)
-                {
-                    continue;
-                }
-
+                if (c == null) continue;
                 switch (c.turnType)
                 {
                     case TurnType.Straight: hasStraight = true; break;
@@ -862,18 +996,12 @@ namespace SmartCityTraffic.Editor
         private static List<JunctionArmInfo> GatherJunctionArms(RoadGraph graph, IntersectionNode node)
         {
             List<JunctionArmInfo> arms = new List<JunctionArmInfo>(6);
-            if (graph.corridors == null)
-            {
-                return arms;
-            }
+            if (graph.corridors == null) return arms;
 
             for (int c = 0; c < graph.corridors.Count; c++)
             {
                 CorridorSegmentData cor = graph.corridors[c];
-                if (cor == null || cor.trimmedCenterlinePoints == null || cor.trimmedCenterlinePoints.Length < 2)
-                {
-                    continue;
-                }
+                if (cor == null || cor.trimmedCenterlinePoints == null || cor.trimmedCenterlinePoints.Length < 2) continue;
 
                 Vector3 mouth = Vector3.zero;
                 Vector3 outward = Vector3.zero;
@@ -893,14 +1021,14 @@ namespace SmartCityTraffic.Editor
                     matches = true;
                 }
 
-                if (!matches)
-                {
-                    continue;
-                }
+                if (!matches) continue;
 
                 Vector3 right = new Vector3(outward.z, 0f, -outward.x);
                 float halfW = cor.roadWidth * 0.5f;
-                float angle = Mathf.Atan2(mouth.z - node.centerPosition.z, mouth.x - node.centerPosition.x);
+                Vector3 toMouth = mouth - node.centerPosition;
+                float angle = toMouth.sqrMagnitude > 0.01f
+                    ? Mathf.Atan2(toMouth.z, toMouth.x)
+                    : Mathf.Atan2(outward.z, outward.x);
 
                 arms.Add(new JunctionArmInfo
                 {
@@ -925,11 +1053,7 @@ namespace SmartCityTraffic.Editor
             MeshBuilderBuffer sidewalkBuf,
             MeshBuilderBuffer markWhiteBuf)
         {
-            if (ring == null)
-            {
-                return;
-            }
-
+            if (ring == null) return;
             Vector3 c = ring.centerPosition;
             float innerR = Mathf.Max(4.0f, ring.centerIslandRadius);
             float curbInner = Mathf.Max(2.0f, innerR - 0.7f);
@@ -945,18 +1069,12 @@ namespace SmartCityTraffic.Editor
 
         private static void BuildParksGeometry(RoadGraph graph, MeshBuilderBuffer grassBuf, float y)
         {
-            if (graph == null || graph.parks == null)
-            {
-                return;
-            }
+            if (graph == null || graph.parks == null) return;
 
             for (int i = 0; i < graph.parks.Count; i++)
             {
                 ParkPolygonData park = graph.parks[i];
-                if (park == null || park.points == null || park.points.Count < 3)
-                {
-                    continue;
-                }
+                if (park == null || park.points == null || park.points.Count < 3) continue;
 
                 List<Vector2> poly = new List<Vector2>(park.points.Count);
                 for (int p = 0; p < park.points.Count; p++)
@@ -979,10 +1097,7 @@ namespace SmartCityTraffic.Editor
 
         private static void TriangulatePolygonXZ(List<Vector2> pts, MeshBuilderBuffer buf, float y)
         {
-            if (pts == null || pts.Count < 3)
-            {
-                return;
-            }
+            if (pts == null || pts.Count < 3) return;
 
             List<int> indices = new List<int>(pts.Count);
             float signedArea = 0f;
@@ -1017,10 +1132,7 @@ namespace SmartCityTraffic.Editor
                     Vector2 b = pts[i1];
                     Vector2 c = pts[i2];
                     float cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
-                    if (cross <= 1e-4f)
-                    {
-                        continue;
-                    }
+                    if (cross <= 1e-4f) continue;
 
                     bool hasPointInside = false;
                     for (int k = 0; k < indices.Count; k++)
@@ -1047,10 +1159,7 @@ namespace SmartCityTraffic.Editor
                     }
                 }
 
-                if (!clipped)
-                {
-                    break;
-                }
+                if (!clipped) break;
             }
         }
 
@@ -1066,11 +1175,7 @@ namespace SmartCityTraffic.Editor
 
         private static bool IsPointInPolygonXZ(Vector2 pt, List<Vector3> polygon)
         {
-            if (polygon == null || polygon.Count < 3)
-            {
-                return false;
-            }
-
+            if (polygon == null || polygon.Count < 3) return false;
             bool inside = false;
             int n = polygon.Count;
             for (int i = 0, j = n - 1; i < n; j = i++)
@@ -1079,34 +1184,19 @@ namespace SmartCityTraffic.Editor
                 float xj = polygon[j].x, zj = polygon[j].z;
                 bool intersect = ((zi > pt.y) != (zj > pt.y)) &&
                                  (pt.x < (xj - xi) * (pt.y - zi) / ((zj - zi) + 1e-6f) + xi);
-                if (intersect)
-                {
-                    inside = !inside;
-                }
+                if (intersect) inside = !inside;
             }
             return inside;
         }
 
         private static void PlaceRoundaboutIslandProps(RoadGraph graph, SmartCityAssetBundle assets, Transform propsRoot)
         {
-            if (graph == null || graph.intersections == null)
-            {
-                return;
-            }
-
+            if (graph == null || graph.intersections == null) return;
             for (int n = 0; n < graph.intersections.Count; n++)
             {
                 IntersectionNode rb = graph.intersections[n];
-                if (rb == null || (rb.roundaboutRing == null && rb.intersectionType != IntersectionType.Roundabout))
-                {
-                    continue;
-                }
-
-                // In BengaluruCBD only decorate the node owning the RoundaboutRing
-                if (graph.topologyMode == CityTopologyMode.BengaluruCBD && rb.roundaboutRing == null)
-                {
-                    continue;
-                }
+                if (rb == null || (rb.roundaboutRing == null && rb.intersectionType != IntersectionType.Roundabout)) continue;
+                if (graph.topologyMode == CityTopologyMode.BengaluruCBD && rb.roundaboutRing == null) continue;
 
                 Vector3 c = rb.roundaboutRing != null ? rb.roundaboutRing.centerPosition : rb.centerPosition;
                 float innerR = rb.roundaboutRing != null ? rb.roundaboutRing.centerIslandRadius : CityTopologyBuilder.RoundaboutCenterIslandRadius;
@@ -1126,16 +1216,9 @@ namespace SmartCityTraffic.Editor
             }
         }
 
-        private static void PlaceStreetLightsAndSignsAndFurniture(
-            RoadGraph graph,
-            SmartCityAssetBundle assets,
-            Transform propsRoot)
+        private static void PlaceStreetLightsAndSignsAndFurniture(RoadGraph graph, SmartCityAssetBundle assets, Transform propsRoot)
         {
-            if (graph.corridors == null)
-            {
-                return;
-            }
-
+            if (graph.corridors == null) return;
             int lightCounter = 0;
             int treeCounter = 0;
             int benchCounter = 0;
@@ -1147,19 +1230,13 @@ namespace SmartCityTraffic.Editor
             for (int c = 0; c < graph.corridors.Count; c++)
             {
                 CorridorSegmentData cor = graph.corridors[c];
-                if (cor == null || cor.trimmedCenterlinePoints == null || cor.trimmedCenterlinePoints.Length < 2)
-                {
-                    continue;
-                }
+                if (cor == null || cor.trimmedCenterlinePoints == null || cor.trimmedCenterlinePoints.Length < 2) continue;
 
                 float[] cumLens = new float[cor.trimmedCenterlinePoints.Length];
                 Vector3[] tangents = new Vector3[cor.trimmedCenterlinePoints.Length];
                 RoadSplineUtility.BuildArcLengthTableFromPolyline(cor.trimmedCenterlinePoints, cumLens, tangents);
                 float totalLen = RoadSplineUtility.TotalLength(cumLens);
-                if (totalLen < (isBengaluru ? 26.0f : 16.0f))
-                {
-                    continue;
-                }
+                if (totalLen < (isBengaluru ? 26.0f : 16.0f)) continue;
 
                 float halfW = cor.roadWidth * 0.5f;
                 float curbPropOffset = halfW + CurbWidth + 0.65f;
@@ -1173,17 +1250,12 @@ namespace SmartCityTraffic.Editor
                     tan = FlatNormalized(tan);
                     Vector3 right = new Vector3(tan.z, 0f, -tan.x);
 
-                    bool rightSide = isLht
-                        ? ((i % 2 == 1) && !cor.isOneWay)
-                        : ((i % 2 == 0) || cor.isOneWay);
+                    bool rightSide = isLht ? ((i % 2 == 1) && !cor.isOneWay) : ((i % 2 == 0) || cor.isOneWay);
                     float sideSign = rightSide ? 1f : -1f;
                     Vector3 lightPos = pos + right * (sideSign * curbPropOffset);
                     lightPos.y = SidewalkHeight;
 
-                    if (IsNearAnyIntersection(graph, lightPos, 4.0f))
-                    {
-                        continue;
-                    }
+                    if (IsNearAnyIntersection(graph, lightPos, 4.0f)) continue;
 
                     Quaternion rot = Quaternion.LookRotation(rightSide ? tan : -tan, Vector3.up);
                     InstantiateProp(assets.streetLightPrefab, propsRoot, $"StreetLight_{lightCounter++:D3}", lightPos, rot, Vector3.one);
@@ -1212,7 +1284,6 @@ namespace SmartCityTraffic.Editor
                     }
                 }
 
-                // One-Way Signs (LHT placed on left curb facing road)
                 if (cor.isOneWay && !cor.isRoundabout && totalLen >= (isBengaluru ? 38f : 18f))
                 {
                     float[] signFracs = isBengaluru ? new[] { 0.30f } : new[] { 0.22f, 0.72f };
@@ -1231,25 +1302,18 @@ namespace SmartCityTraffic.Editor
                 }
             }
 
-            // Yield Signs on roundabout entry lanes (left curb in LHT)
             if (graph.intersections != null)
             {
                 for (int n = 0; n < graph.intersections.Count; n++)
                 {
                     IntersectionNode rbNode = graph.intersections[n];
                     if (rbNode == null || rbNode.incomingLanes == null ||
-                        (rbNode.intersectionType != IntersectionType.Roundabout && rbNode.roundaboutRing == null))
-                    {
-                        continue;
-                    }
+                        (rbNode.intersectionType != IntersectionType.Roundabout && rbNode.roundaboutRing == null)) continue;
 
                     for (int i = 0; i < rbNode.incomingLanes.Count; i++)
                     {
                         LaneSegment lane = rbNode.incomingLanes[i];
-                        if (lane == null || lane.isRoundaboutArc || lane.TotalLength < 4f)
-                        {
-                            continue;
-                        }
+                        if (lane == null || lane.isRoundaboutArc || lane.TotalLength < 4f) continue;
 
                         Vector3 endPos = lane.EndPoint;
                         Vector3 endTan = FlatNormalized(lane.EndTangent);
@@ -1263,7 +1327,6 @@ namespace SmartCityTraffic.Editor
                 }
             }
 
-            // Cubbon Park & Bengaluru park greenery trees
             if (isBengaluru && graph.parks != null && assets.treePrefab != null)
             {
                 List<ClearanceSample> roadClear = BuildRoadClearanceSamples(graph);
@@ -1308,66 +1371,33 @@ namespace SmartCityTraffic.Editor
             }
         }
 
-        private static void PlaceUrbanBuildings(
-            RoadGraph graph,
-            SmartCityAssetBundle assets,
-            Transform buildingsRoot)
+        private static void PlaceUrbanBuildings(RoadGraph graph, SmartCityAssetBundle assets, Transform buildingsRoot)
         {
             List<ClearanceSample> roadClearances = BuildRoadClearanceSamples(graph);
             List<BuildingFootprint> placed = new List<BuildingFootprint>(64);
             System.Random rng = new System.Random(1337);
-            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
 
             List<Vector2> candidateCenters = new List<Vector2>(256);
-            if (isBengaluru && graph.corridors != null)
+            for (float x = -132f; x <= 132f; x += 14f)
             {
-                // Place stylized CBD blocks along major Bengaluru corridors (excluding parks & intersections)
-                for (int c = 0; c < graph.corridors.Count && candidateCenters.Count < 420; c++)
+                for (float z = -80f; z <= 88f; z += 14f)
                 {
-                    CorridorSegmentData cor = graph.corridors[c];
-                    if (cor == null || cor.isRoundabout || cor.trimmedCenterlinePoints == null || cor.trimmedCenterlinePoints.Length < 2)
-                    {
-                        continue;
-                    }
-
-                    Vector3[] pts = cor.trimmedCenterlinePoints;
-                    float lateral = cor.roadWidth * 0.5f + 16.5f;
-                    int mid = pts.Length / 2;
-                    Vector3 p = pts[mid];
-                    Vector3 tan = GetPointTangent(pts, mid);
-                    Vector3 right = new Vector3(tan.z, 0f, -tan.x);
-
-                    candidateCenters.Add(new Vector2(p.x + right.x * lateral, p.z + right.z * lateral));
-                    candidateCenters.Add(new Vector2(p.x - right.x * lateral, p.z - right.z * lateral));
-                }
-            }
-            else
-            {
-                for (float x = -132f; x <= 132f; x += 14f)
-                {
-                    for (float z = -80f; z <= 88f; z += 14f)
-                    {
-                        float jx = x + (float)(rng.NextDouble() * 4.0 - 2.0);
-                        float jz = z + (float)(rng.NextDouble() * 4.0 - 2.0);
-                        candidateCenters.Add(new Vector2(jx, jz));
-                    }
+                    float jx = x + (float)(rng.NextDouble() * 4.0 - 2.0);
+                    float jz = z + (float)(rng.NextDouble() * 4.0 - 2.0);
+                    candidateCenters.Add(new Vector2(jx, jz));
                 }
             }
 
             int buildingIndex = 0;
-            int maxBuildings = isBengaluru ? 220 : int.MaxValue;
-            for (int i = 0; i < candidateCenters.Count && buildingIndex < maxBuildings; i++)
+            for (int i = 0; i < candidateCenters.Count; i++)
             {
                 Vector2 center = candidateCenters[i];
-                float halfW = isBengaluru ? (float)(6.5 + rng.NextDouble() * 6.0) : (float)(4.2 + rng.NextDouble() * 4.6);
-                float halfD = isBengaluru ? (float)(6.5 + rng.NextDouble() * 6.0) : (float)(4.2 + rng.NextDouble() * 4.6);
+                float halfW = (float)(4.2 + rng.NextDouble() * 4.6);
+                float halfD = (float)(4.2 + rng.NextDouble() * 4.6);
 
-                if (!CanPlaceBuilding(center, halfW, halfD, graph, roadClearances, placed))
-                {
-                    continue;
-                }
+                if (!CanPlaceBuilding(center, halfW, halfD, graph, roadClearances, placed)) continue;
 
-                float height = isBengaluru ? (float)(12.0 + rng.NextDouble() * 28.0) : (float)(9.0 + rng.NextDouble() * 24.0);
+                float height = (float)(9.0 + rng.NextDouble() * 24.0);
                 int matIdx = rng.Next(assets.buildingFacades.Length);
                 bool hasUpper = height > 19.0f && rng.NextDouble() > 0.40;
 
@@ -1389,17 +1419,14 @@ namespace SmartCityTraffic.Editor
         {
             List<ClearanceSample> samples = new List<ClearanceSample>(1024);
             bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
-            int perCorridorSamples = isBengaluru ? 16 : 64;
+            int perCorridorSamples = isBengaluru ? 18 : 64;
 
             if (graph.corridors != null)
             {
                 for (int c = 0; c < graph.corridors.Count; c++)
                 {
                     CorridorSegmentData cor = graph.corridors[c];
-                    if (cor == null || cor.controlPoints == null || cor.controlPoints.Length < 2)
-                    {
-                        continue;
-                    }
+                    if (cor == null || cor.controlPoints == null || cor.controlPoints.Length < 2) continue;
 
                     float clearR = cor.roadWidth * 0.5f + CurbWidth + SidewalkWidth + 1.5f;
                     for (int s = 0; s < perCorridorSamples; s++)
@@ -1416,11 +1443,7 @@ namespace SmartCityTraffic.Editor
                         {
                             p = RoadSplineUtility.EvaluatePosition(cor.controlPoints, t);
                         }
-                        samples.Add(new ClearanceSample
-                        {
-                            pos = new Vector2(p.x, p.z),
-                            minClearRadius = clearR
-                        });
+                        samples.Add(new ClearanceSample { pos = new Vector2(p.x, p.z), minClearRadius = clearR });
                     }
                 }
             }
@@ -1430,20 +1453,13 @@ namespace SmartCityTraffic.Editor
                 for (int i = 0; i < graph.intersections.Count; i++)
                 {
                     IntersectionNode node = graph.intersections[i];
-                    if (node == null)
-                    {
-                        continue;
-                    }
+                    if (node == null) continue;
 
                     float clearR = node.intersectionType == IntersectionType.Roundabout
                         ? 19.75f + 1.5f
                         : node.clearanceRadius + 4.5f;
 
-                    samples.Add(new ClearanceSample
-                    {
-                        pos = new Vector2(node.centerPosition.x, node.centerPosition.z),
-                        minClearRadius = clearR
-                    });
+                    samples.Add(new ClearanceSample { pos = new Vector2(node.centerPosition.x, node.centerPosition.z), minClearRadius = clearR });
                 }
             }
 
@@ -1452,91 +1468,40 @@ namespace SmartCityTraffic.Editor
                 for (int i = 0; i < graph.gates.Count; i++)
                 {
                     BoundaryGate gate = graph.gates[i];
-                    if (gate == null)
-                    {
-                        continue;
-                    }
-
-                    samples.Add(new ClearanceSample
-                    {
-                        pos = new Vector2(gate.centerPosition.x, gate.centerPosition.z),
-                        minClearRadius = 11.0f
-                    });
+                    if (gate == null) continue;
+                    samples.Add(new ClearanceSample { pos = new Vector2(gate.centerPosition.x, gate.centerPosition.z), minClearRadius = 11.0f });
                 }
             }
 
             return samples;
         }
 
-        private static bool CanPlaceBuilding(
-            Vector2 center,
-            float halfW,
-            float halfD,
-            RoadGraph graph,
-            List<ClearanceSample> roadClearances,
-            List<BuildingFootprint> placed)
+        private static bool CanPlaceBuilding(Vector2 center, float halfW, float halfD, RoadGraph graph, List<ClearanceSample> roadClearances, List<BuildingFootprint> placed)
         {
-            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
-            if (!isBengaluru)
-            {
-                if (center.x - halfW < -136f || center.x + halfW > 136f ||
-                    center.y - halfD < -82f || center.y + halfD > 92f)
-                {
-                    return false;
-                }
-            }
-            else
-            {
-                if (center.x - halfW < -1800f || center.x + halfW > 1950f ||
-                    center.y - halfD < -1800f || center.y + halfD > 1000f)
-                {
-                    return false;
-                }
+            if (center.x - halfW < -136f || center.x + halfW > 136f || center.y - halfD < -82f || center.y + halfD > 92f)
+                return false;
 
-                if (graph.parks != null)
-                {
-                    for (int p = 0; p < graph.parks.Count; p++)
-                    {
-                        if (graph.parks[p] != null && IsPointInPolygonXZ(center, graph.parks[p].points))
-                        {
-                            return false;
-                        }
-                    }
-                }
-            }
-
-            // Road / intersection / gate clearance (building AABB + 1.5m already baked into minClearRadius)
             for (int i = 0; i < roadClearances.Count; i++)
             {
                 ClearanceSample s = roadClearances[i];
                 float dx = Mathf.Max(0f, Mathf.Abs(s.pos.x - center.x) - halfW);
                 float dz = Mathf.Max(0f, Mathf.Abs(s.pos.y - center.y) - halfD);
-                if (dx * dx + dz * dz < s.minClearRadius * s.minClearRadius)
-                {
-                    return false;
-                }
+                if (dx * dx + dz * dz < s.minClearRadius * s.minClearRadius) return false;
             }
 
-            // Neighbor building spacing (2.6 m alley)
             const float buildingMargin = 2.6f;
             for (int i = 0; i < placed.Count; i++)
             {
                 BuildingFootprint b = placed[i];
                 if (Mathf.Abs(b.center.x - center.x) < (b.halfSize.x + halfW + buildingMargin) &&
                     Mathf.Abs(b.center.y - center.y) < (b.halfSize.y + halfD + buildingMargin))
-                {
                     return false;
-                }
             }
 
             return true;
         }
 
-        private static void CreateBuildingGameObject(
-            string objName,
-            Transform parent,
-            BuildingFootprint fp,
-            SmartCityAssetBundle assets)
+        private static void CreateBuildingGameObject(string objName, Transform parent, BuildingFootprint fp, SmartCityAssetBundle assets)
         {
             GameObject root = new GameObject(objName);
             root.transform.SetParent(parent, false);
@@ -1547,30 +1512,19 @@ namespace SmartCityTraffic.Editor
             float baseHeight = fp.hasUpperTier ? fp.height * 0.72f : fp.height;
             Material facadeMat = assets.buildingFacades[fp.matIndex % assets.buildingFacades.Length];
 
-            CreateVisualPrimitive("MainMass", PrimitiveType.Cube, root.transform,
-                new Vector3(0f, baseHeight * 0.5f, 0f),
-                new Vector3(fullW, baseHeight, fullD),
-                facadeMat);
+            CreateVisualPrimitive("MainMass", PrimitiveType.Cube, root.transform, new Vector3(0f, baseHeight * 0.5f, 0f), new Vector3(fullW, baseHeight, fullD), facadeMat);
 
-            // Stylized window strips on mid-rise towers
             int bandCount = Mathf.Clamp(Mathf.FloorToInt((baseHeight - 3f) / 4.2f), 1, 5);
             for (int b = 0; b < bandCount; b++)
             {
                 float bandY = 3.2f + b * 4.0f;
                 if (bandY + 1.2f < baseHeight)
                 {
-                    CreateVisualPrimitive($"WindowBand_{b}", PrimitiveType.Cube, root.transform,
-                        new Vector3(0f, bandY, 0f),
-                        new Vector3(fullW + 0.08f, 1.05f, fullD + 0.08f),
-                        assets.buildingWindow, false);
+                    CreateVisualPrimitive($"WindowBand_{b}", PrimitiveType.Cube, root.transform, new Vector3(0f, bandY, 0f), new Vector3(fullW + 0.08f, 1.05f, fullD + 0.08f), assets.buildingWindow, false);
                 }
             }
 
-            // Roof cornice trim
-            CreateVisualPrimitive("RoofTrim", PrimitiveType.Cube, root.transform,
-                new Vector3(0f, baseHeight + 0.20f, 0f),
-                new Vector3(fullW + 0.25f, 0.40f, fullD + 0.25f),
-                assets.buildingTrim);
+            CreateVisualPrimitive("RoofTrim", PrimitiveType.Cube, root.transform, new Vector3(0f, baseHeight + 0.20f, 0f), new Vector3(fullW + 0.25f, 0.40f, fullD + 0.25f), assets.buildingTrim);
 
             if (fp.hasUpperTier)
             {
@@ -1578,26 +1532,12 @@ namespace SmartCityTraffic.Editor
                 float upperW = fullW * 0.68f;
                 float upperD = fullD * 0.68f;
 
-                CreateVisualPrimitive("UpperTier", PrimitiveType.Cube, root.transform,
-                    new Vector3(0f, baseHeight + upperH * 0.5f, 0f),
-                    new Vector3(upperW, upperH, upperD),
-                    facadeMat);
-
-                CreateVisualPrimitive("PenthouseCap", PrimitiveType.Cube, root.transform,
-                    new Vector3(0f, fp.height + 0.25f, 0f),
-                    new Vector3(upperW * 0.65f, 0.50f, upperD * 0.65f),
-                    assets.buildingTrim);
+                CreateVisualPrimitive("UpperTier", PrimitiveType.Cube, root.transform, new Vector3(0f, baseHeight + upperH * 0.5f, 0f), new Vector3(upperW, upperH, upperD), facadeMat);
+                CreateVisualPrimitive("PenthouseCap", PrimitiveType.Cube, root.transform, new Vector3(0f, fp.height + 0.25f, 0f), new Vector3(upperW * 0.65f, 0.50f, upperD * 0.65f), assets.buildingTrim);
             }
         }
 
-        private static GameObject CreateVisualPrimitive(
-            string name,
-            PrimitiveType type,
-            Transform parent,
-            Vector3 localPos,
-            Vector3 localScale,
-            Material mat,
-            bool castShadows = true)
+        private static GameObject CreateVisualPrimitive(string name, PrimitiveType type, Transform parent, Vector3 localPos, Vector3 localScale, Material mat, bool castShadows = true)
         {
             GameObject go = GameObject.CreatePrimitive(type);
             go.name = name;
@@ -1612,24 +1552,11 @@ namespace SmartCityTraffic.Editor
             return go;
         }
 
-        private static void InstantiateProp(
-            GameObject prefab,
-            Transform parent,
-            string instanceName,
-            Vector3 position,
-            Quaternion rotation,
-            Vector3 scale)
+        private static void InstantiateProp(GameObject prefab, Transform parent, string instanceName, Vector3 position, Quaternion rotation, Vector3 scale)
         {
-            if (prefab == null)
-            {
-                return;
-            }
-
+            if (prefab == null) return;
             GameObject go = PrefabUtility.InstantiatePrefab(prefab, parent) as GameObject;
-            if (go == null)
-            {
-                go = UnityEngine.Object.Instantiate(prefab, parent);
-            }
+            if (go == null) go = UnityEngine.Object.Instantiate(prefab, parent);
 
             go.name = instanceName;
             go.transform.position = position;
@@ -1677,10 +1604,7 @@ namespace SmartCityTraffic.Editor
             float y,
             float uvScale)
         {
-            if (pts == null || pts.Length < 2)
-            {
-                return;
-            }
+            if (pts == null || pts.Length < 2) return;
 
             float accDist = 0f;
             for (int i = 0; i < pts.Length - 1; i++)
@@ -1688,15 +1612,10 @@ namespace SmartCityTraffic.Editor
                 Vector3 p0 = pts[i];
                 Vector3 p1 = pts[i + 1];
                 float segLen = Vector3.Distance(p0, p1);
-                if (segLen < 1e-4f)
-                {
-                    continue;
-                }
+                if (segLen < 1e-4f) continue;
 
-                Vector3 t0 = GetPointTangent(pts, i);
-                Vector3 t1 = GetPointTangent(pts, i + 1);
-                Vector3 r0 = new Vector3(t0.z, 0f, -t0.x);
-                Vector3 r1 = new Vector3(t1.z, 0f, -t1.x);
+                Vector3 r0 = GetMiterRightVector(pts, i);
+                Vector3 r1 = GetMiterRightVector(pts, i + 1);
 
                 Vector3 a0 = p0 + r0 * leftRightOffsetMin;
                 Vector3 b0 = p0 + r0 * leftRightOffsetMax;
@@ -1717,35 +1636,39 @@ namespace SmartCityTraffic.Editor
             }
         }
 
-        private static void AppendCurbAndSidewalkStrip(
-            MeshBuilderBuffer curbBuf,
-            MeshBuilderBuffer sidewalkBuf,
-            Vector3[] centerPts,
-            float halfRoadWidth,
-            bool rightSide)
+        private static Vector3 GetMiterRightVector(Vector3[] pts, int index)
+        {
+            Vector3 tan = GetPointTangent(pts, index);
+            Vector3 miterRight = new Vector3(tan.z, 0f, -tan.x);
+
+            if (index > 0 && index < pts.Length - 1)
+            {
+                Vector3 segOut = FlatNormalized(pts[index + 1] - pts[index]);
+                Vector3 segRight = new Vector3(segOut.z, 0f, -segOut.x);
+                float cosHalf = Mathf.Max(0.72f, Vector3.Dot(miterRight, segRight));
+                float scale = Mathf.Clamp(1f / cosHalf, 1f, 1.35f);
+                return miterRight * scale;
+            }
+
+            return miterRight;
+        }
+
+        private static void AppendCurbAndSidewalkStrip(MeshBuilderBuffer curbBuf, MeshBuilderBuffer sidewalkBuf, Vector3[] centerPts, float halfRoadWidth, bool rightSide)
         {
             float sign = rightSide ? 1f : -1f;
             Vector3[] edgePts = new Vector3[centerPts.Length];
             for (int i = 0; i < centerPts.Length; i++)
             {
-                Vector3 tan = GetPointTangent(centerPts, i);
-                Vector3 right = new Vector3(tan.z, 0f, -tan.x);
+                Vector3 right = GetMiterRightVector(centerPts, i);
                 edgePts[i] = centerPts[i] + right * (sign * halfRoadWidth);
             }
 
             AppendCurbAndSidewalkStripFromEdge(curbBuf, sidewalkBuf, edgePts, outwardIsRight: rightSide);
         }
 
-        private static void AppendCurbAndSidewalkStripFromEdge(
-            MeshBuilderBuffer curbBuf,
-            MeshBuilderBuffer sidewalkBuf,
-            Vector3[] roadEdgePts,
-            bool outwardIsRight)
+        private static void AppendCurbAndSidewalkStripFromEdge(MeshBuilderBuffer curbBuf, MeshBuilderBuffer sidewalkBuf, Vector3[] roadEdgePts, bool outwardIsRight)
         {
-            if (roadEdgePts == null || roadEdgePts.Length < 2)
-            {
-                return;
-            }
+            if (roadEdgePts == null || roadEdgePts.Length < 2) return;
 
             float dirSign = outwardIsRight ? 1f : -1f;
             float accDist = 0f;
@@ -1755,17 +1678,13 @@ namespace SmartCityTraffic.Editor
                 Vector3 p0 = roadEdgePts[i];
                 Vector3 p1 = roadEdgePts[i + 1];
                 float segLen = Vector3.Distance(p0, p1);
-                if (segLen < 1e-4f)
-                {
-                    continue;
-                }
+                if (segLen < 1e-4f) continue;
 
                 Vector3 t0 = GetPointTangent(roadEdgePts, i);
                 Vector3 t1 = GetPointTangent(roadEdgePts, i + 1);
                 Vector3 out0 = new Vector3(t0.z, 0f, -t0.x) * dirSign;
                 Vector3 out1 = new Vector3(t1.z, 0f, -t1.x) * dirSign;
 
-                // Vertical curb face facing the road
                 Vector3 cb0 = new Vector3(p0.x, AsphaltY, p0.z);
                 Vector3 cb1 = new Vector3(p1.x, AsphaltY, p1.z);
                 Vector3 ct0 = new Vector3(p0.x, CurbHeight, p0.z);
@@ -1775,14 +1694,12 @@ namespace SmartCityTraffic.Editor
                     new Vector2(0f, accDist), new Vector2(0.15f, accDist), new Vector2(0.15f, accDist + segLen), new Vector2(0f, accDist + segLen),
                     wallNormal);
 
-                // Curb top strip
                 Vector3 co0 = new Vector3(p0.x + out0.x * CurbWidth, CurbHeight, p0.z + out0.z * CurbWidth);
                 Vector3 co1 = new Vector3(p1.x + out1.x * CurbWidth, CurbHeight, p1.z + out1.z * CurbWidth);
                 curbBuf.AddQuad(ct0, co0, co1, ct1,
                     new Vector2(0f, accDist), new Vector2(0.25f, accDist), new Vector2(0.25f, accDist + segLen), new Vector2(0f, accDist + segLen),
                     Vector3.up);
 
-                // Sidewalk top strip (tiled 1.0 UV = 2.0 m paver tiles)
                 Vector3 si0 = new Vector3(co0.x, SidewalkHeight, co0.z);
                 Vector3 si1 = new Vector3(co1.x, SidewalkHeight, co1.z);
                 Vector3 so0 = new Vector3(p0.x + out0.x * (CurbWidth + SidewalkWidth), SidewalkHeight, p0.z + out0.z * (CurbWidth + SidewalkWidth));
@@ -1793,7 +1710,6 @@ namespace SmartCityTraffic.Editor
                     new Vector2(0f, v0), new Vector2(1f, v0), new Vector2(1f, v1), new Vector2(0f, v1),
                     Vector3.up);
 
-                // Sidewalk outer drop wall down to GroundY
                 Vector3 sb0 = new Vector3(so0.x, GroundY, so0.z);
                 Vector3 sb1 = new Vector3(so1.x, GroundY, so1.z);
                 sidewalkBuf.AddQuad(so0, sb0, sb1, so1,
@@ -1804,28 +1720,14 @@ namespace SmartCityTraffic.Editor
             }
         }
 
-        private static void AppendDashedLine(
-            MeshBuilderBuffer buf,
-            Vector3[] pts,
-            float lateralOffset,
-            float width,
-            float dashLen,
-            float gapLen,
-            float y)
+        private static void AppendDashedLine(MeshBuilderBuffer buf, Vector3[] pts, float lateralOffset, float width, float dashLen, float gapLen, float y)
         {
-            if (pts == null || pts.Length < 2)
-            {
-                return;
-            }
-
+            if (pts == null || pts.Length < 2) return;
             float[] cumLens = new float[pts.Length];
             Vector3[] tans = new Vector3[pts.Length];
             RoadSplineUtility.BuildArcLengthTableFromPolyline(pts, cumLens, tans);
             float total = RoadSplineUtility.TotalLength(cumLens);
-            if (total < dashLen)
-            {
-                return;
-            }
+            if (total < dashLen) return;
 
             float halfW = width * 0.5f;
             float stride = dashLen + gapLen;
@@ -1851,26 +1753,12 @@ namespace SmartCityTraffic.Editor
             }
         }
 
-        private static void AppendAnnulus(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            float rInner,
-            float rOuter,
-            float y,
-            int segments)
+        private static void AppendAnnulus(MeshBuilderBuffer buf, Vector3 center, float rInner, float rOuter, float y, int segments)
         {
             AppendAnnulusArc(buf, center, rInner, rOuter, 0f, Mathf.PI * 2f, y, segments);
         }
 
-        private static void AppendAnnulusArc(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            float rInner,
-            float rOuter,
-            float startAng,
-            float endAng,
-            float y,
-            int segments)
+        private static void AppendAnnulusArc(MeshBuilderBuffer buf, Vector3 center, float rInner, float rOuter, float startAng, float endAng, float y, int segments)
         {
             for (int i = 0; i < segments; i++)
             {
@@ -1894,14 +1782,7 @@ namespace SmartCityTraffic.Editor
             }
         }
 
-        private static void AppendCylindricalWall(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            float radius,
-            float yBottom,
-            float yTop,
-            int segments,
-            bool outwardNormal)
+        private static void AppendCylindricalWall(MeshBuilderBuffer buf, Vector3 center, float radius, float yBottom, float yTop, int segments, bool outwardNormal)
         {
             for (int i = 0; i < segments; i++)
             {
@@ -1920,14 +1801,7 @@ namespace SmartCityTraffic.Editor
             }
         }
 
-        private static void AddCenteredOrientedQuad(
-            MeshBuilderBuffer buf,
-            Vector3 center,
-            Vector3 fwd,
-            Vector3 right,
-            float width,
-            float length,
-            float y)
+        private static void AddCenteredOrientedQuad(MeshBuilderBuffer buf, Vector3 center, Vector3 fwd, Vector3 right, float width, float length, float y)
         {
             float hw = width * 0.5f;
             float hl = length * 0.5f;
@@ -1943,11 +1817,7 @@ namespace SmartCityTraffic.Editor
 
         private static Vector3 GetPointTangent(Vector3[] pts, int index)
         {
-            if (pts.Length < 2)
-            {
-                return Vector3.forward;
-            }
-
+            if (pts.Length < 2) return Vector3.forward;
             Vector3 dir;
             if (index == 0)
             {
@@ -1959,9 +1829,11 @@ namespace SmartCityTraffic.Editor
             }
             else
             {
-                dir = pts[index + 1] - pts[index - 1];
+                Vector3 dIn = FlatNormalized(pts[index] - pts[index - 1]);
+                Vector3 dOut = FlatNormalized(pts[index + 1] - pts[index]);
+                dir = dIn + dOut;
+                if (dir.sqrMagnitude < 1e-6f) dir = dOut;
             }
-
             return FlatNormalized(dir);
         }
 
@@ -1974,11 +1846,7 @@ namespace SmartCityTraffic.Editor
         private static Vector3 ComputeLineIntersectionXZ(Vector3 p1, Vector3 d1, Vector3 p2, Vector3 d2)
         {
             float det = d1.x * (-d2.z) - d1.z * (-d2.x);
-            if (Mathf.Abs(det) < 0.08f)
-            {
-                return (p1 + p2) * 0.5f;
-            }
-
+            if (Mathf.Abs(det) < 0.08f) return (p1 + p2) * 0.5f;
             Vector3 rhs = p2 - p1;
             float t = (rhs.x * (-d2.z) - rhs.z * (-d2.x)) / det;
             return p1 + d1 * t;
@@ -1986,59 +1854,35 @@ namespace SmartCityTraffic.Editor
 
         private static bool IsNearAnyIntersection(RoadGraph graph, Vector3 pos, float extraMargin)
         {
-            if (graph.intersections == null)
-            {
-                return false;
-            }
-
+            if (graph.intersections == null) return false;
             for (int i = 0; i < graph.intersections.Count; i++)
             {
                 IntersectionNode node = graph.intersections[i];
-                if (node == null)
-                {
-                    continue;
-                }
-
+                if (node == null) continue;
                 float dx = pos.x - node.centerPosition.x;
                 float dz = pos.z - node.centerPosition.z;
                 float r = node.clearanceRadius + extraMargin;
-                if (dx * dx + dz * dz < r * r)
-                {
-                    return true;
-                }
+                if (dx * dx + dz * dz < r * r) return true;
             }
-
             return false;
         }
 
         private static bool IsInsideAnyRoadClearance(RoadGraph graph, Vector3 pos, float extraPadding, string ignoreCorridorId)
         {
-            if (graph.corridors == null)
-            {
-                return false;
-            }
-
+            if (graph.corridors == null) return false;
             for (int c = 0; c < graph.corridors.Count; c++)
             {
                 CorridorSegmentData cor = graph.corridors[c];
-                if (cor == null || cor.corridorId == ignoreCorridorId || cor.trimmedCenterlinePoints == null)
-                {
-                    continue;
-                }
-
+                if (cor == null || cor.corridorId == ignoreCorridorId || cor.trimmedCenterlinePoints == null) continue;
                 float r = cor.roadWidth * 0.5f + extraPadding;
                 for (int i = 0; i < cor.trimmedCenterlinePoints.Length; i++)
                 {
                     Vector3 p = cor.trimmedCenterlinePoints[i];
                     float dx = pos.x - p.x;
                     float dz = pos.z - p.z;
-                    if (dx * dx + dz * dz < r * r)
-                    {
-                        return true;
-                    }
+                    if (dx * dx + dz * dz < r * r) return true;
                 }
             }
-
             return false;
         }
 
@@ -2051,11 +1895,7 @@ namespace SmartCityTraffic.Editor
 
         private static void PersistMeshesAsset(List<Mesh> meshes, string assetPath)
         {
-            if (meshes == null || meshes.Count == 0 || string.IsNullOrEmpty(assetPath))
-            {
-                return;
-            }
-
+            if (meshes == null || meshes.Count == 0 || string.IsNullOrEmpty(assetPath)) return;
             if (AssetDatabase.LoadMainAssetAtPath(assetPath) != null)
             {
                 AssetDatabase.DeleteAsset(assetPath);
@@ -2066,16 +1906,10 @@ namespace SmartCityTraffic.Editor
             {
                 AssetDatabase.AddObjectToAsset(meshes[i], assetPath);
             }
-
             AssetDatabase.SaveAssets();
         }
 
-        private static void CreateMeshObject(
-            string objName,
-            Transform parent,
-            Mesh mesh,
-            Material material,
-            bool castShadows)
+        private static void CreateMeshObject(string objName, Transform parent, Mesh mesh, Material material, bool castShadows)
         {
             GameObject go = new GameObject(objName);
             go.transform.SetParent(parent, false);

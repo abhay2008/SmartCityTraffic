@@ -7,12 +7,14 @@ namespace SmartCityTraffic.RoadNetwork
     /// <summary>
     /// Builds the real-world Central Bengaluru CBD road network from
     /// Resources/Data/bengaluru_cbd_network.json in strict Indian Left-Hand Traffic (LHT).
+    /// Zero-trim on degree-2 pass-through nodes + high-fidelity Chaikin curve sampling
+    /// eliminate mid-road gaps and keep roads tightly aligned to the Bengaluru map.
     /// </summary>
     public static class BengaluruTopologyLoader
     {
         public const float DefaultLaneWidth = 3.5f;
-        public const float DefaultSignalizedClearance = 8.0f;
-        public const float DefaultUnsignalizedClearance = 5.0f;
+        public const float DefaultSignalizedClearance = 7.2f;
+        public const float DefaultUnsignalizedClearance = 4.2f;
 
         private static Dictionary<string, string> CreateLandmarkOverrideMap()
         {
@@ -88,9 +90,10 @@ namespace SmartCityTraffic.RoadNetwork
                 }
             }
 
-            // 2. Compute true directed degrees and min incident length per node
+            // 2. Compute true directed degrees, undirected arm counts, and min incident length per node
             var inDeg = new Dictionary<string, int>(StringComparer.Ordinal);
             var outDeg = new Dictionary<string, int>(StringComparer.Ordinal);
+            var armCount = new Dictionary<string, int>(StringComparer.Ordinal);
             var minIncidentLen = new Dictionary<string, float>(StringComparer.Ordinal);
             var roundaboutNodes = new HashSet<string>(StringComparer.Ordinal);
             var nodeLookup = new Dictionary<string, BengaluruNodeData>(StringComparer.Ordinal);
@@ -102,6 +105,7 @@ namespace SmartCityTraffic.RoadNetwork
                 nodeLookup[n.id] = n;
                 inDeg[n.id] = 0;
                 outDeg[n.id] = 0;
+                armCount[n.id] = 0;
                 minIncidentLen[n.id] = 999f;
             }
 
@@ -113,6 +117,8 @@ namespace SmartCityTraffic.RoadNetwork
                 float len = Mathf.Max(5f, r.length_m);
                 if (outDeg.ContainsKey(r.from_node)) outDeg[r.from_node]++;
                 if (inDeg.ContainsKey(r.to_node)) inDeg[r.to_node]++;
+                if (armCount.ContainsKey(r.from_node)) armCount[r.from_node]++;
+                if (armCount.ContainsKey(r.to_node)) armCount[r.to_node]++;
                 if (!r.oneway)
                 {
                     if (inDeg.ContainsKey(r.from_node)) inDeg[r.from_node]++;
@@ -142,6 +148,7 @@ namespace SmartCityTraffic.RoadNetwork
 
                 int ind = inDeg[n.id];
                 int outd = outDeg[n.id];
+                int arms = armCount[n.id];
                 Vector3 pos = new Vector3(n.x, 0f, n.z);
 
                 if (ind == 0 || outd == 0)
@@ -161,12 +168,24 @@ namespace SmartCityTraffic.RoadNetwork
                     continue;
                 }
 
+                bool isRbNode = roundaboutNodes.Contains(n.id);
+                bool isPassThroughConnector = arms <= 2 && !n.signalized && !isRbNode;
+
                 float minLen = minIncidentLen[n.id];
-                float baseClear = n.signalized ? DefaultSignalizedClearance : DefaultUnsignalizedClearance;
-                float clearance = Mathf.Clamp(Mathf.Min(baseClear, minLen * 0.22f), 1.5f, baseClear);
+                float clearance;
+                if (isPassThroughConnector)
+                {
+                    // Zero trim on degree-2 pass-through nodes so segments meet seamlessly with zero mid-road gaps!
+                    clearance = 0.0f;
+                }
+                else
+                {
+                    float baseClear = n.signalized ? DefaultSignalizedClearance : DefaultUnsignalizedClearance;
+                    clearance = Mathf.Clamp(Mathf.Min(baseClear, minLen * 0.18f), 0.8f, baseClear);
+                }
+
                 nodeClearance[n.id] = clearance;
 
-                bool isRbNode = roundaboutNodes.Contains(n.id);
                 int totalArms = Mathf.Max(ind, outd);
                 IntersectionType iType = isRbNode
                     ? IntersectionType.Roundabout
@@ -187,7 +206,7 @@ namespace SmartCityTraffic.RoadNetwork
                 graph.intersections.Add(node);
             }
 
-            // 4. Create Corridors & LHT LaneSegments
+            // 4. Create Corridors & LHT LaneSegments with high-fidelity smooth curves
             var roundaboutArcLanes = new List<LaneSegment>();
             for (int i = 0; i < data.roads.Count; i++)
             {
@@ -200,9 +219,8 @@ namespace SmartCityTraffic.RoadNetwork
                 float trimStart = nodeClearance.TryGetValue(r.from_node, out float cs) ? cs : 0f;
                 float trimEnd = nodeClearance.TryGetValue(r.to_node, out float ce) ? ce : 0f;
 
-                // Ensure short OSM links keep positive length
                 float rawLen = Mathf.Max(4f, r.length_m);
-                float maxTrim = rawLen * 0.22f;
+                float maxTrim = rawLen * 0.20f;
                 trimStart = Mathf.Min(trimStart, maxTrim);
                 trimEnd = Mathf.Min(trimEnd, maxTrim);
 
@@ -212,7 +230,12 @@ namespace SmartCityTraffic.RoadNetwork
                     rawControlPts[p] = r.points[p].ToVector3(0f);
                 }
 
-                int sampleCount = Mathf.Clamp(Mathf.RoundToInt(rawLen / 12f), 4, 20);
+                // High-fidelity sampling (~1 vertex every 4.5m, minimum 2x OSM vertex count) so curves hug the map
+                int sampleCount = Mathf.Clamp(
+                    Mathf.Max(rawControlPts.Length * 2, Mathf.RoundToInt(rawLen / 4.5f)),
+                    6,
+                    64);
+
                 Vector3[] trimmedCenter = RoadSplineUtility.SampleTrimmedPolylineOffset(
                     rawControlPts, trimStart, trimEnd, 0f, false, sampleCount);
 
@@ -306,7 +329,7 @@ namespace SmartCityTraffic.RoadNetwork
                 }
             }
 
-            // 6. Generate JunctionConnectors at every IntersectionNode
+            // 6. Generate smooth JunctionConnectors at every IntersectionNode
             var nonUTurnScratch = new List<LaneSegment>(8);
             for (int i = 0; i < graph.intersections.Count; i++)
             {
@@ -334,7 +357,7 @@ namespace SmartCityTraffic.RoadNetwork
                         if (outLane == null) continue;
                         if (string.Equals(inLane.corridorId, outLane.corridorId, StringComparison.Ordinal))
                         {
-                            continue; // Never U-turn directly back onto opposite direction of same road segment
+                            continue;
                         }
 
                         Vector3 outTan = outLane.StartTangent;
@@ -490,7 +513,7 @@ namespace SmartCityTraffic.RoadNetwork
             connector.isRoundaboutEntry = isRoundaboutEntry;
             connector.isRoundaboutExit = isRoundaboutExit;
             connector.currentAspect = isSignalized ? SignalAspect.Red : SignalAspect.Green;
-            connector.InitializeGeometry(12);
+            connector.InitializeGeometry(20);
 
             incoming.outgoingConnectors.Add(connector);
             outgoing.incomingConnectors.Add(connector);

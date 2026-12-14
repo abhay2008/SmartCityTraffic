@@ -5,7 +5,8 @@ using UnityEngine;
 namespace SmartCityTraffic.RoadNetwork
 {
     /// <summary>
-    /// Arc-length parameterized spline and Bezier sampling utilities with zero per-frame GC allocations.
+    /// Arc-length parameterized spline, Chaikin curve smoothing, and Bezier sampling utilities
+    /// with zero per-frame GC allocations.
     /// </summary>
     public static class RoadSplineUtility
     {
@@ -124,6 +125,67 @@ namespace SmartCityTraffic.RoadNetwork
             return fallback.sqrMagnitude > 1e-8f ? fallback.normalized : Vector3.forward;
         }
 
+        /// <summary>
+        /// Applies endpoint-preserving Chaikin corner-cutting to smooth jagged OSM polylines
+        /// without Catmull-Rom overshoot, keeping road curves locked to the real map geometry.
+        /// </summary>
+        public static Vector3[] SmoothPolylineChaikin(IReadOnlyList<Vector3> pts, int iterations = 2)
+        {
+            if (pts == null || pts.Count < 3 || iterations <= 0)
+            {
+                if (pts == null) return new[] { Vector3.zero, Vector3.forward };
+                Vector3[] copy = new Vector3[pts.Count];
+                for (int i = 0; i < pts.Count; i++) copy[i] = pts[i];
+                return copy;
+            }
+
+            List<Vector3> current = new List<Vector3>(pts.Count);
+            for (int i = 0; i < pts.Count; i++)
+            {
+                if (current.Count == 0 || (pts[i] - current[current.Count - 1]).sqrMagnitude > 0.04f)
+                {
+                    current.Add(pts[i]);
+                }
+            }
+
+            if (current.Count < 3)
+            {
+                return current.ToArray();
+            }
+
+            for (int iter = 0; iter < iterations; iter++)
+            {
+                List<Vector3> next = new List<Vector3>(current.Count * 2);
+                next.Add(current[0]); // Lock exact start node position
+
+                for (int i = 0; i < current.Count - 1; i++)
+                {
+                    Vector3 a = current[i];
+                    Vector3 b = current[i + 1];
+
+                    // Preserve exact first and last tangents near endpoints
+                    if (i == 0)
+                    {
+                        next.Add(Vector3.Lerp(a, b, 0.75f));
+                    }
+                    else if (i == current.Count - 2)
+                    {
+                        next.Add(Vector3.Lerp(a, b, 0.25f));
+                    }
+                    else
+                    {
+                        next.Add(Vector3.Lerp(a, b, 0.25f));
+                        next.Add(Vector3.Lerp(a, b, 0.75f));
+                    }
+                }
+
+                next.Add(current[current.Count - 1]); // Lock exact end node position
+                current = next;
+            }
+
+            return current.ToArray();
+        }
+
         public static void BuildArcLengthTable(
             IReadOnlyList<Vector3> controlPoints,
             int sampleCount,
@@ -190,7 +252,14 @@ namespace SmartCityTraffic.RoadNetwork
                     }
                     else
                     {
-                        dir = points[i + 1] - points[i - 1];
+                        Vector3 dIn = points[i] - points[i - 1];
+                        Vector3 dOut = points[i + 1] - points[i];
+                        dIn.y = 0f;
+                        dOut.y = 0f;
+                        Vector3 nIn = dIn.sqrMagnitude > 1e-8f ? dIn.normalized : Vector3.forward;
+                        Vector3 nOut = dOut.sqrMagnitude > 1e-8f ? dOut.normalized : nIn;
+                        dir = nIn + nOut;
+                        if (dir.sqrMagnitude < 1e-6f) dir = nOut;
                     }
 
                     tangents[i] = dir.sqrMagnitude > 1e-8f ? dir.normalized : Vector3.forward;
@@ -241,7 +310,6 @@ namespace SmartCityTraffic.RoadNetwork
 
             float clamped = Mathf.Clamp(distance, 0f, total);
 
-            // Binary search for segment [lo, lo + 1]
             int lo = 0;
             int hi = count - 2;
             while (lo <= hi)
@@ -392,8 +460,8 @@ namespace SmartCityTraffic.RoadNetwork
         }
 
         /// <summary>
-        /// Samples a polyline directly (preserving sharp urban corners without Catmull-Rom overshoot),
-        /// trimming junction clearance at both ends and shifting laterally (positive = right, negative = left).
+        /// Smooths an OSM polyline with endpoint-preserving Chaikin corner-cutting (no Catmull-Rom overshoot),
+        /// trims junction clearance at both ends, and samples smoothly with lateral offset.
         /// </summary>
         public static Vector3[] SampleTrimmedPolylineOffset(
             IReadOnlyList<Vector3> polylinePoints,
@@ -401,26 +469,25 @@ namespace SmartCityTraffic.RoadNetwork
             float trimEndMeters,
             float lateralOffsetRightMeters,
             bool reverseDirection,
-            int outputSamples = 16)
+            int outputSamples = 24)
         {
             if (polylinePoints == null || polylinePoints.Count < 2)
             {
                 return new[] { Vector3.zero, Vector3.forward };
             }
 
-            int rawCount = polylinePoints.Count;
-            Vector3[] rawPts = new Vector3[rawCount];
+            Vector3[] smoothedPts = polylinePoints.Count >= 3
+                ? SmoothPolylineChaikin(polylinePoints, 2)
+                : new[] { polylinePoints[0], polylinePoints[1] };
+
+            int rawCount = smoothedPts.Length;
             float[] rawLens = new float[rawCount];
             Vector3[] rawTans = new Vector3[rawCount];
-            for (int i = 0; i < rawCount; i++)
-            {
-                rawPts[i] = polylinePoints[i];
-            }
-            BuildArcLengthTableFromPolyline(rawPts, rawLens, rawTans);
+            BuildArcLengthTableFromPolyline(smoothedPts, rawLens, rawTans);
 
             float rawTotal = rawLens[rawCount - 1];
-            float minS = Mathf.Clamp(trimStartMeters, 0f, Mathf.Max(0f, rawTotal - 1.0f));
-            float maxS = Mathf.Clamp(rawTotal - trimEndMeters, minS + 0.5f, rawTotal);
+            float minS = Mathf.Clamp(trimStartMeters, 0f, Mathf.Max(0f, rawTotal - 0.8f));
+            float maxS = Mathf.Clamp(rawTotal - trimEndMeters, minS + 0.4f, rawTotal);
 
             int n = Mathf.Max(2, outputSamples);
             Vector3[] result = new Vector3[n];
@@ -428,7 +495,7 @@ namespace SmartCityTraffic.RoadNetwork
             {
                 float frac = (float)i / (n - 1);
                 float s = reverseDirection ? Mathf.Lerp(maxS, minS, frac) : Mathf.Lerp(minS, maxS, frac);
-                SampleAtDistance(rawPts, rawLens, s, out Vector3 pos, out Vector3 fwdTan, rawTans);
+                SampleAtDistance(smoothedPts, rawLens, s, out Vector3 pos, out Vector3 fwdTan, rawTans);
                 Vector3 travelTan = reverseDirection ? -fwdTan : fwdTan;
                 travelTan.y = 0f;
                 travelTan = travelTan.sqrMagnitude > 1e-8f ? travelTan.normalized : Vector3.forward;

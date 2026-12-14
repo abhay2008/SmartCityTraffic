@@ -13,24 +13,27 @@ namespace SmartCityTraffic.CameraSystem
     {
         public string googleMapsApiKey = "";
         public string defaultMapProvider = "OSM_FALLBACK";
-        public int tileZoom = 16;
+        public int tileZoom = 17;
         public string tileCacheSubfolder = "TileCache";
     }
 
     /// <summary>
     /// Geo-aligned Slippy Map & Google Maps Static/Tile Overlay positioned meter-for-meter
-    /// beneath the Central Bengaluru road network. Caches downloaded tiles on the EVM SSD
-    /// next to the UnityProject folder (Application.dataPath/../..).
+    /// beneath the Central Bengaluru road network. Uses @2x Retina CartoDB Voyager tiles
+    /// with Trilinear + 9x Anisotropic filtering for crisp street labels at oblique 3D angles,
+    /// and caches downloaded tiles on the EVM SSD next to the UnityProject folder.
     /// </summary>
     [DisallowMultipleComponent]
     public class BengaluruMapOverlay : MonoBehaviour
     {
+        private static readonly string[] CartoSubdomains = { "a", "b", "c", "d" };
+
         [Header("Overlay Controls")]
         public MapOverlayProvider activeProvider = MapOverlayProvider.OsmFallback;
         [Range(0f, 1f)] public float overlayOpacity = 0.85f;
-        public int tileZoom = 16;
-        [Tooltip("Tile grid radius around center (3 = 7x7 tiles covering ~3.8km x 3.8km).")]
-        public int tileRadius = 3;
+        public int tileZoom = 17;
+        [Tooltip("Tile grid radius around center (automatically expanded at zoom 17+ to cover the full CBD).")]
+        public int tileRadius = 4;
         public float groundY = -0.10f;
 
         [Header("API Key (Loaded from config.json on EVM SSD if empty)")]
@@ -45,8 +48,8 @@ namespace SmartCityTraffic.CameraSystem
         private GameObject _tileRoot;
         private string _cacheRoot;
         private string _projectRootOnSsd;
-        private readonly List<Texture2D> _ownedTextures = new List<Texture2D>(64);
-        private readonly List<Material> _ownedMaterials = new List<Material>(64);
+        private readonly List<Texture2D> _ownedTextures = new List<Texture2D>(128);
+        private readonly List<Material> _ownedMaterials = new List<Material>(128);
 
         public MapOverlayProvider ActiveProvider => activeProvider;
         public float OverlayOpacity => overlayOpacity;
@@ -117,7 +120,7 @@ namespace SmartCityTraffic.CameraSystem
             if ((provider == MapOverlayProvider.GoogleRoadmap || provider == MapOverlayProvider.GoogleSatellite) &&
                 string.IsNullOrWhiteSpace(googleMapsApiKey))
             {
-                Debug.LogWarning("[BengaluruMapOverlay] No Google Maps API key set in config.json; falling back to OSM tiles.");
+                Debug.LogWarning("[BengaluruMapOverlay] No Google Maps API key set in config.json; falling back to Retina Voyager tiles.");
                 provider = MapOverlayProvider.OsmFallback;
             }
 
@@ -178,9 +181,12 @@ namespace SmartCityTraffic.CameraSystem
                 BengaluruGeoProjection.CenterLon,
                 tileZoom);
 
-            for (int dx = -tileRadius; dx <= tileRadius; dx++)
+            // At zoom 17, each tile is ~298m; radius 5 (11x11) covers ~3.3km x 3.3km across CBD.
+            int effectiveRadius = tileZoom >= 17 ? Mathf.Max(tileRadius, 5) : tileRadius;
+
+            for (int dx = -effectiveRadius; dx <= effectiveRadius; dx++)
             {
-                for (int dy = -tileRadius; dy <= tileRadius; dy++)
+                for (int dy = -effectiveRadius; dy <= effectiveRadius; dy++)
                 {
                     int tx = cx + dx;
                     int ty = cy + dy;
@@ -196,16 +202,21 @@ namespace SmartCityTraffic.CameraSystem
             }
         }
 
+        private string GetCacheFilePath(MapOverlayProvider provider, int z, int tx, int ty)
+        {
+            return Path.Combine(_cacheRoot, $"{provider}_hq2x_{z}_{tx}_{ty}.png");
+        }
+
         private void TryLoadCachedTileImmediate(int tx, int ty, int z, MapOverlayProvider provider)
         {
-            string cacheFile = Path.Combine(_cacheRoot, $"{provider}_{z}_{tx}_{ty}.png");
+            string cacheFile = GetCacheFilePath(provider, z, tx, ty);
             if (!File.Exists(cacheFile))
             {
                 return;
             }
 
             byte[] bytes = File.ReadAllBytes(cacheFile);
-            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+            var tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
             if (tex.LoadImage(bytes))
             {
                 CreateTileQuad(tx, ty, z, tex);
@@ -221,13 +232,13 @@ namespace SmartCityTraffic.CameraSystem
             var (latNW, lonNW) = BengaluruGeoProjection.TileToLatLon(tx, ty, z);
             var (latSE, lonSE) = BengaluruGeoProjection.TileToLatLon(tx + 1, ty + 1, z);
 
-            string cacheFile = Path.Combine(_cacheRoot, $"{provider}_{z}_{tx}_{ty}.png");
+            string cacheFile = GetCacheFilePath(provider, z, tx, ty);
             Texture2D tex = null;
 
             if (File.Exists(cacheFile))
             {
                 byte[] bytes = File.ReadAllBytes(cacheFile);
-                tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
                 if (!tex.LoadImage(bytes))
                 {
                     Destroy(tex);
@@ -239,8 +250,8 @@ namespace SmartCityTraffic.CameraSystem
                 string url = BuildTileUrl(provider, tx, ty, z, (latNW + latSE) * 0.5, (lonNW + lonSE) * 0.5);
                 using (UnityWebRequest req = UnityWebRequest.Get(url))
                 {
-                    req.timeout = 10;
-                    req.SetRequestHeader("User-Agent", "SmartCityBengaluruUnitySim/1.0");
+                    req.timeout = 12;
+                    req.SetRequestHeader("User-Agent", "SmartCityBengaluruUnitySim/2.0");
                     yield return req.SendWebRequest();
                     byte[] rawBytes = req.result == UnityWebRequest.Result.Success ? req.downloadHandler?.data : null;
                     if (req.result != UnityWebRequest.Result.Success)
@@ -248,14 +259,14 @@ namespace SmartCityTraffic.CameraSystem
                         lastTileError = $"primary {req.responseCode} {req.error}";
                     }
 
-                    // If OSM rate-limits, seamlessly fall back to CartoDB Positron raster tile
+                    // Fallback to standard OSM if CartoDB Voyager fails or rate-limits
                     if ((rawBytes == null || rawBytes.Length == 0) && provider == MapOverlayProvider.OsmFallback)
                     {
-                        string fallbackUrl = $"https://a.basemaps.cartocdn.com/light_all/{z}/{tx}/{ty}.png";
+                        string fallbackUrl = $"https://tile.openstreetmap.org/{z}/{tx}/{ty}.png";
                         using (UnityWebRequest fbReq = UnityWebRequest.Get(fallbackUrl))
                         {
                             fbReq.timeout = 10;
-                            fbReq.SetRequestHeader("User-Agent", "SmartCityBengaluruUnitySim/1.0");
+                            fbReq.SetRequestHeader("User-Agent", "SmartCityBengaluruUnitySim/2.0");
                             yield return fbReq.SendWebRequest();
                             if (fbReq.result == UnityWebRequest.Result.Success)
                             {
@@ -270,7 +281,7 @@ namespace SmartCityTraffic.CameraSystem
 
                     if (rawBytes != null && rawBytes.Length > 0)
                     {
-                        tex = new Texture2D(2, 2, TextureFormat.RGBA32, false);
+                        tex = new Texture2D(2, 2, TextureFormat.RGBA32, true);
                         if (tex.LoadImage(rawBytes))
                         {
                             try
@@ -318,6 +329,10 @@ namespace SmartCityTraffic.CameraSystem
             float heightM = Mathf.Abs(nw.z - se.z);
 
             tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Trilinear;
+            tex.anisoLevel = 9;
+            tex.mipMapBias = -0.5f;
+            tex.Apply(updateMipmaps: true, makeNoLongerReadable: false);
             _ownedTextures.Add(tex);
 
             GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
@@ -369,16 +384,18 @@ namespace SmartCityTraffic.CameraSystem
 
         private string BuildTileUrl(MapOverlayProvider provider, int tx, int ty, int z, double centerLat, double centerLon)
         {
+            string sub = CartoSubdomains[Mathf.Abs(tx + ty) % CartoSubdomains.Length];
             switch (provider)
             {
                 case MapOverlayProvider.GoogleRoadmap:
-                    return $"https://maps.googleapis.com/maps/api/staticmap?center={centerLat:F6},{centerLon:F6}&zoom={z}&size=512x512&maptype=roadmap&key={googleMapsApiKey}";
+                    return $"https://maps.googleapis.com/maps/api/staticmap?center={centerLat:F6},{centerLon:F6}&zoom={z}&size=512x512&scale=2&maptype=roadmap&key={googleMapsApiKey}";
                 case MapOverlayProvider.GoogleSatellite:
-                    return $"https://maps.googleapis.com/maps/api/staticmap?center={centerLat:F6},{centerLon:F6}&zoom={z}&size=512x512&maptype=hybrid&key={googleMapsApiKey}";
+                    return $"https://maps.googleapis.com/maps/api/staticmap?center={centerLat:F6},{centerLon:F6}&zoom={z}&size=512x512&scale=2&maptype=hybrid&key={googleMapsApiKey}";
                 case MapOverlayProvider.CartoDark:
-                    return $"https://a.basemaps.cartocdn.com/dark_all/{z}/{tx}/{ty}.png";
+                    return $"https://{sub}.basemaps.cartocdn.com/dark_all/{z}/{tx}/{ty}@2x.png";
                 default:
-                    return $"https://tile.openstreetmap.org/{z}/{tx}/{ty}.png";
+                    // Crisp 512x512 Retina CartoDB Voyager tiles (clean labels, high contrast under 3D roads)
+                    return $"https://{sub}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{tx}/{ty}@2x.png";
             }
         }
     }

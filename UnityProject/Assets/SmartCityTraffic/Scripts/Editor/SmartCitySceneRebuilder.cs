@@ -21,7 +21,7 @@ namespace SmartCityTraffic.Editor
         public const string SceneAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity.unity";
         public const string MeshesAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity_Meshes.asset";
 
-        [MenuItem("SmartCity/Rebuild Scene")]
+        [MenuItem("SmartCity/Rebuild Scene %#r")]
         public static void RebuildAll()
         {
             RebuildAll(CityTopologyMode.BengaluruCBD);
