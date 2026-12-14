@@ -166,8 +166,17 @@ namespace SmartCityTraffic.Editor
             MeshBuilderBuffer markWhiteBuf = new MeshBuilderBuffer("Mesh_Markings_White");
             MeshBuilderBuffer markYellowBuf = new MeshBuilderBuffer("Mesh_Markings_Yellow");
 
-            // 1. District ground plane (Y = -0.05)
-            AddFlatGroundQuad(groundBuf, -210f, 210f, -140f, 150f, GroundY);
+            // 1. District ground plane (kept below BengalureMapOverlay Y=-0.10 in BengaluruCBD mode)
+            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
+            if (isBengaluru)
+            {
+                AddFlatGroundQuad(groundBuf, -2200f, 2200f, -2100f, 1400f, -0.25f);
+                BuildParksGeometry(graph, grassBuf, -0.04f);
+            }
+            else
+            {
+                AddFlatGroundQuad(groundBuf, -210f, 210f, -140f, 150f, GroundY);
+            }
 
             // 2. Corridors: asphalt, curbs, sidewalks, lane markings
             BuildCorridorGeometry(graph, asphaltBuf, curbBuf, sidewalkBuf, markWhiteBuf, markYellowBuf);
@@ -259,10 +268,14 @@ namespace SmartCityTraffic.Editor
                 }
                 else
                 {
-                    // 1-way 2-lane dashed divider at centerline
+                    // 1-way multi-lane dashed dividers
                     if (cor.lanesPerDirection >= 2)
                     {
-                        AppendDashedLine(markWhiteBuf, basePts, 0f, 0.14f, 3.0f, 4.5f, MarkingY);
+                        for (int d = 1; d < cor.lanesPerDirection; d++)
+                        {
+                            float divOffset = (d - cor.lanesPerDirection * 0.5f) * cor.laneWidth;
+                            AppendDashedLine(markWhiteBuf, basePts, divOffset, 0.14f, 3.0f, 4.5f, MarkingY);
+                        }
                     }
 
                     // Prominent one-way road-surface directional chevrons/arrows
@@ -284,6 +297,7 @@ namespace SmartCityTraffic.Editor
                 return;
             }
 
+            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
             for (int i = 0; i < graph.intersections.Count; i++)
             {
                 IntersectionNode node = graph.intersections[i];
@@ -292,17 +306,34 @@ namespace SmartCityTraffic.Editor
                     continue;
                 }
 
-                if (node.intersectionType == IntersectionType.Roundabout)
+                if (node.intersectionType == IntersectionType.Roundabout && !isBengaluru)
                 {
                     BuildRoundaboutGeometry(graph, node, asphaltBuf, curbBuf, sidewalkBuf, grassBuf, markWhiteBuf);
+                    BuildApproachMarkings(node, markWhiteBuf);
+                }
+                else if (isBengaluru)
+                {
+                    List<JunctionArmInfo> arms = GatherJunctionArms(graph, node);
+                    if (arms.Count >= 3 || node.isSignalized || node.intersectionType == IntersectionType.Roundabout)
+                    {
+                        BuildSignalizedIntersectionDeck(graph, node, asphaltBuf, curbBuf, sidewalkBuf);
+                    }
+
+                    if (node.roundaboutRing != null)
+                    {
+                        BuildCentralRoundaboutIslandOnly(node.roundaboutRing, curbBuf, grassBuf, sidewalkBuf, markWhiteBuf);
+                    }
+
+                    if (node.isSignalized || node.intersectionType == IntersectionType.Roundabout)
+                    {
+                        BuildApproachMarkings(node, markWhiteBuf);
+                    }
                 }
                 else
                 {
                     BuildSignalizedIntersectionDeck(graph, node, asphaltBuf, curbBuf, sidewalkBuf);
+                    BuildApproachMarkings(node, markWhiteBuf);
                 }
-
-                // Stop bars, yield bars, crosswalks, and directional lane arrows on all incoming lanes
-                BuildApproachMarkings(node, markWhiteBuf);
             }
         }
 
@@ -887,24 +918,211 @@ namespace SmartCityTraffic.Editor
             return arms;
         }
 
-        private static void PlaceRoundaboutIslandProps(RoadGraph graph, SmartCityAssetBundle assets, Transform propsRoot)
+        private static void BuildCentralRoundaboutIslandOnly(
+            RoundaboutRing ring,
+            MeshBuilderBuffer curbBuf,
+            MeshBuilderBuffer grassBuf,
+            MeshBuilderBuffer sidewalkBuf,
+            MeshBuilderBuffer markWhiteBuf)
         {
-            IntersectionNode rb = graph.GetIntersection("RB_1");
-            if (rb == null)
+            if (ring == null)
             {
                 return;
             }
 
-            Vector3 c = rb.centerPosition;
-            for (int i = 0; i < 4; i++)
-            {
-                float ang = (i * 90f + 45f) * Mathf.Deg2Rad;
-                Vector3 treePos = new Vector3(c.x + 5.8f * Mathf.Cos(ang), 0.22f, c.z + 5.8f * Mathf.Sin(ang));
-                InstantiateProp(assets.treePrefab, propsRoot, $"RB1_Tree_{i}", treePos, Quaternion.Euler(0f, i * 73f, 0f), Vector3.one * 0.95f);
+            Vector3 c = ring.centerPosition;
+            float innerR = Mathf.Max(4.0f, ring.centerIslandRadius);
+            float curbInner = Mathf.Max(2.0f, innerR - 0.7f);
+            float plazaR = Mathf.Min(curbInner * 0.4f, 5.0f);
+            const int segs = 48;
 
-                float pAng = (i * 90f) * Mathf.Deg2Rad;
-                Vector3 planterPos = new Vector3(c.x + 4.3f * Mathf.Cos(pAng), 0.22f, c.z + 4.3f * Mathf.Sin(pAng));
-                InstantiateProp(assets.planterPrefab, propsRoot, $"RB1_Planter_{i}", planterPos, Quaternion.Euler(0f, i * 90f, 0f), Vector3.one);
+            AppendAnnulus(curbBuf, c, curbInner, innerR, CurbHeight + 0.01f, segs);
+            AppendCylindricalWall(curbBuf, c, innerR, AsphaltY, CurbHeight + 0.01f, segs, outwardNormal: true);
+            AppendAnnulus(grassBuf, c, plazaR - 0.05f, curbInner + 0.05f, 0.22f, segs);
+            AppendAnnulus(sidewalkBuf, c, 0f, plazaR + 0.05f, 0.24f, 32);
+            AppendAnnulus(markWhiteBuf, c, innerR + 0.16f, innerR + 0.30f, MarkingY, segs);
+        }
+
+        private static void BuildParksGeometry(RoadGraph graph, MeshBuilderBuffer grassBuf, float y)
+        {
+            if (graph == null || graph.parks == null)
+            {
+                return;
+            }
+
+            for (int i = 0; i < graph.parks.Count; i++)
+            {
+                ParkPolygonData park = graph.parks[i];
+                if (park == null || park.points == null || park.points.Count < 3)
+                {
+                    continue;
+                }
+
+                List<Vector2> poly = new List<Vector2>(park.points.Count);
+                for (int p = 0; p < park.points.Count; p++)
+                {
+                    Vector2 pt = new Vector2(park.points[p].x, park.points[p].z);
+                    if (poly.Count == 0 || (poly[poly.Count - 1] - pt).sqrMagnitude > 1.0f)
+                    {
+                        poly.Add(pt);
+                    }
+                }
+
+                if (poly.Count >= 3 && (poly[0] - poly[poly.Count - 1]).sqrMagnitude < 1.0f)
+                {
+                    poly.RemoveAt(poly.Count - 1);
+                }
+
+                TriangulatePolygonXZ(poly, grassBuf, y);
+            }
+        }
+
+        private static void TriangulatePolygonXZ(List<Vector2> pts, MeshBuilderBuffer buf, float y)
+        {
+            if (pts == null || pts.Count < 3)
+            {
+                return;
+            }
+
+            List<int> indices = new List<int>(pts.Count);
+            float signedArea = 0f;
+            for (int i = 0; i < pts.Count; i++)
+            {
+                Vector2 a = pts[i];
+                Vector2 b = pts[(i + 1) % pts.Count];
+                signedArea += a.x * b.y - b.x * a.y;
+            }
+
+            if (signedArea >= 0f)
+            {
+                for (int i = 0; i < pts.Count; i++) indices.Add(i);
+            }
+            else
+            {
+                for (int i = pts.Count - 1; i >= 0; i--) indices.Add(i);
+            }
+
+            int guard = 0;
+            while (indices.Count > 2 && guard < pts.Count * pts.Count)
+            {
+                guard++;
+                bool clipped = false;
+                for (int i = 0; i < indices.Count; i++)
+                {
+                    int i0 = indices[(i - 1 + indices.Count) % indices.Count];
+                    int i1 = indices[i];
+                    int i2 = indices[(i + 1) % indices.Count];
+
+                    Vector2 a = pts[i0];
+                    Vector2 b = pts[i1];
+                    Vector2 c = pts[i2];
+                    float cross = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+                    if (cross <= 1e-4f)
+                    {
+                        continue;
+                    }
+
+                    bool hasPointInside = false;
+                    for (int k = 0; k < indices.Count; k++)
+                    {
+                        int ik = indices[k];
+                        if (ik == i0 || ik == i1 || ik == i2) continue;
+                        if (PointInTriangle2D(pts[ik], a, b, c))
+                        {
+                            hasPointInside = true;
+                            break;
+                        }
+                    }
+
+                    if (!hasPointInside)
+                    {
+                        buf.AddTriangle(
+                            new Vector3(a.x, y, a.y),
+                            new Vector3(c.x, y, c.y),
+                            new Vector3(b.x, y, b.y),
+                            Vector3.up);
+                        indices.RemoveAt(i);
+                        clipped = true;
+                        break;
+                    }
+                }
+
+                if (!clipped)
+                {
+                    break;
+                }
+            }
+        }
+
+        private static bool PointInTriangle2D(Vector2 p, Vector2 a, Vector2 b, Vector2 c)
+        {
+            float d1 = (p.x - b.x) * (a.y - b.y) - (a.x - b.x) * (p.y - b.y);
+            float d2 = (p.x - c.x) * (b.y - c.y) - (b.x - c.x) * (p.y - c.y);
+            float d3 = (p.x - a.x) * (c.y - a.y) - (c.x - a.x) * (p.y - a.y);
+            bool hasNeg = (d1 < 0f) || (d2 < 0f) || (d3 < 0f);
+            bool hasPos = (d1 > 0f) || (d2 > 0f) || (d3 > 0f);
+            return !(hasNeg && hasPos);
+        }
+
+        private static bool IsPointInPolygonXZ(Vector2 pt, List<Vector3> polygon)
+        {
+            if (polygon == null || polygon.Count < 3)
+            {
+                return false;
+            }
+
+            bool inside = false;
+            int n = polygon.Count;
+            for (int i = 0, j = n - 1; i < n; j = i++)
+            {
+                float xi = polygon[i].x, zi = polygon[i].z;
+                float xj = polygon[j].x, zj = polygon[j].z;
+                bool intersect = ((zi > pt.y) != (zj > pt.y)) &&
+                                 (pt.x < (xj - xi) * (pt.y - zi) / ((zj - zi) + 1e-6f) + xi);
+                if (intersect)
+                {
+                    inside = !inside;
+                }
+            }
+            return inside;
+        }
+
+        private static void PlaceRoundaboutIslandProps(RoadGraph graph, SmartCityAssetBundle assets, Transform propsRoot)
+        {
+            if (graph == null || graph.intersections == null)
+            {
+                return;
+            }
+
+            for (int n = 0; n < graph.intersections.Count; n++)
+            {
+                IntersectionNode rb = graph.intersections[n];
+                if (rb == null || (rb.roundaboutRing == null && rb.intersectionType != IntersectionType.Roundabout))
+                {
+                    continue;
+                }
+
+                // In BengaluruCBD only decorate the node owning the RoundaboutRing
+                if (graph.topologyMode == CityTopologyMode.BengaluruCBD && rb.roundaboutRing == null)
+                {
+                    continue;
+                }
+
+                Vector3 c = rb.roundaboutRing != null ? rb.roundaboutRing.centerPosition : rb.centerPosition;
+                float innerR = rb.roundaboutRing != null ? rb.roundaboutRing.centerIslandRadius : CityTopologyBuilder.RoundaboutCenterIslandRadius;
+                float treeRadius = Mathf.Clamp(innerR * 0.58f, 3.5f, 11.5f);
+                float planterRadius = Mathf.Clamp(innerR * 0.43f, 2.5f, 8.5f);
+
+                for (int i = 0; i < 4; i++)
+                {
+                    float ang = (i * 90f + 45f) * Mathf.Deg2Rad;
+                    Vector3 treePos = new Vector3(c.x + treeRadius * Mathf.Cos(ang), 0.22f, c.z + treeRadius * Mathf.Sin(ang));
+                    InstantiateProp(assets.treePrefab, propsRoot, $"{rb.nodeId}_Tree_{i}", treePos, Quaternion.Euler(0f, i * 73f, 0f), Vector3.one * 0.95f);
+
+                    float pAng = (i * 90f) * Mathf.Deg2Rad;
+                    Vector3 planterPos = new Vector3(c.x + planterRadius * Mathf.Cos(pAng), 0.22f, c.z + planterRadius * Mathf.Sin(pAng));
+                    InstantiateProp(assets.planterPrefab, propsRoot, $"{rb.nodeId}_Planter_{i}", planterPos, Quaternion.Euler(0f, i * 90f, 0f), Vector3.one);
+                }
             }
         }
 
@@ -922,6 +1140,10 @@ namespace SmartCityTraffic.Editor
             int treeCounter = 0;
             int benchCounter = 0;
 
+            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
+            bool isLht = graph.isLeftHandTraffic;
+            float lightSpacing = isBengaluru ? 72.0f : 24.0f;
+
             for (int c = 0; c < graph.corridors.Count; c++)
             {
                 CorridorSegmentData cor = graph.corridors[c];
@@ -934,7 +1156,7 @@ namespace SmartCityTraffic.Editor
                 Vector3[] tangents = new Vector3[cor.trimmedCenterlinePoints.Length];
                 RoadSplineUtility.BuildArcLengthTableFromPolyline(cor.trimmedCenterlinePoints, cumLens, tangents);
                 float totalLen = RoadSplineUtility.TotalLength(cumLens);
-                if (totalLen < 16.0f)
+                if (totalLen < (isBengaluru ? 26.0f : 16.0f))
                 {
                     continue;
                 }
@@ -943,8 +1165,7 @@ namespace SmartCityTraffic.Editor
                 float curbPropOffset = halfW + CurbWidth + 0.65f;
                 float outerSidewalkOffset = halfW + CurbWidth + SidewalkWidth - 0.55f;
 
-                // Streetlights every ~24 m along alternating or right sidewalk
-                int lightCount = Mathf.Max(1, Mathf.FloorToInt((totalLen - 14f) / 24.0f));
+                int lightCount = Mathf.Max(1, Mathf.FloorToInt((totalLen - 14f) / lightSpacing));
                 for (int i = 0; i < lightCount; i++)
                 {
                     float dist = Mathf.Lerp(9.0f, totalLen - 9.0f, lightCount == 1 ? 0.5f : (float)i / (lightCount - 1));
@@ -952,7 +1173,9 @@ namespace SmartCityTraffic.Editor
                     tan = FlatNormalized(tan);
                     Vector3 right = new Vector3(tan.z, 0f, -tan.x);
 
-                    bool rightSide = (i % 2 == 0) || cor.isOneWay;
+                    bool rightSide = isLht
+                        ? ((i % 2 == 1) && !cor.isOneWay)
+                        : ((i % 2 == 0) || cor.isOneWay);
                     float sideSign = rightSide ? 1f : -1f;
                     Vector3 lightPos = pos + right * (sideSign * curbPropOffset);
                     lightPos.y = SidewalkHeight;
@@ -962,70 +1185,125 @@ namespace SmartCityTraffic.Editor
                         continue;
                     }
 
-                    // StreetLight arm extends along -X in prefab local space, so +Z aligns with tan (right side) or -tan (left side)
                     Quaternion rot = Quaternion.LookRotation(rightSide ? tan : -tan, Vector3.up);
                     InstantiateProp(assets.streetLightPrefab, propsRoot, $"StreetLight_{lightCounter++:D3}", lightPos, rot, Vector3.one);
 
-                    // Occasional sidewalk tree or bench on wider outer sidewalk
-                    if (i % 2 == 1 && totalLen > 32f)
+                    if (!isBengaluru)
                     {
-                        Vector3 treePos = pos - right * (sideSign * outerSidewalkOffset);
-                        treePos.y = SidewalkHeight;
-                        if (!IsNearAnyIntersection(graph, treePos, 6.0f) && !IsInsideAnyRoadClearance(graph, treePos, 2.0f, cor.corridorId))
+                        if (i % 2 == 1 && totalLen > 32f)
                         {
-                            InstantiateProp(assets.treePrefab, propsRoot, $"SidewalkTree_{treeCounter++:D3}", treePos, Quaternion.Euler(0f, treeCounter * 47f, 0f), Vector3.one * 0.88f);
+                            Vector3 treePos = pos - right * (sideSign * outerSidewalkOffset);
+                            treePos.y = SidewalkHeight;
+                            if (!IsNearAnyIntersection(graph, treePos, 6.0f) && !IsInsideAnyRoadClearance(graph, treePos, 2.0f, cor.corridorId))
+                            {
+                                InstantiateProp(assets.treePrefab, propsRoot, $"SidewalkTree_{treeCounter++:D3}", treePos, Quaternion.Euler(0f, treeCounter * 47f, 0f), Vector3.one * 0.88f);
+                            }
                         }
-                    }
-                    else if (i == 0 && totalLen > 35f)
-                    {
-                        Vector3 benchPos = pos - right * (sideSign * (halfW + CurbWidth + 1.45f));
-                        benchPos.y = SidewalkHeight;
-                        if (!IsNearAnyIntersection(graph, benchPos, 7.0f) && !IsInsideAnyRoadClearance(graph, benchPos, 2.0f, cor.corridorId))
+                        else if (i == 0 && totalLen > 35f)
                         {
-                            Quaternion benchRot = Quaternion.LookRotation(rightSide ? -right : right, Vector3.up);
-                            InstantiateProp(assets.streetBenchPrefab, propsRoot, $"Bench_{benchCounter++:D2}", benchPos, benchRot, Vector3.one);
+                            Vector3 benchPos = pos - right * (sideSign * (halfW + CurbWidth + 1.45f));
+                            benchPos.y = SidewalkHeight;
+                            if (!IsNearAnyIntersection(graph, benchPos, 7.0f) && !IsInsideAnyRoadClearance(graph, benchPos, 2.0f, cor.corridorId))
+                            {
+                                Quaternion benchRot = Quaternion.LookRotation(rightSide ? -right : right, Vector3.up);
+                                InstantiateProp(assets.streetBenchPrefab, propsRoot, $"Bench_{benchCounter++:D2}", benchPos, benchRot, Vector3.one);
+                            }
                         }
                     }
                 }
 
-                // One-Way Signs on all 4 one-way corridors
-                if (cor.isOneWay && totalLen >= 18f)
+                // One-Way Signs (LHT placed on left curb facing road)
+                if (cor.isOneWay && !cor.isRoundabout && totalLen >= (isBengaluru ? 38f : 18f))
                 {
-                    float[] signFracs = { 0.22f, 0.72f };
+                    float[] signFracs = isBengaluru ? new[] { 0.30f } : new[] { 0.22f, 0.72f };
                     for (int s = 0; s < signFracs.Length; s++)
                     {
                         float d = totalLen * signFracs[s];
                         RoadSplineUtility.SampleAtDistance(cor.trimmedCenterlinePoints, cumLens, d, out Vector3 pos, out Vector3 tan, tangents);
                         tan = FlatNormalized(tan);
                         Vector3 right = new Vector3(tan.z, 0f, -tan.x);
-                        Vector3 signPos = pos + right * (halfW + CurbWidth + 0.55f);
+                        float curbSide = isLht ? -1f : 1f;
+                        Vector3 signPos = pos + right * (curbSide * (halfW + CurbWidth + 0.55f));
                         signPos.y = SidewalkHeight;
-                        // Plate arrow points +X in texture when facing -Z; align plate along road tangent so arrow points along `tan`!
                         Quaternion signRot = Quaternion.LookRotation(-right, Vector3.up);
                         InstantiateProp(assets.roadSignOneWayPrefab, propsRoot, $"Sign_OneWay_{cor.corridorId}_{s}", signPos, signRot, Vector3.one);
                     }
                 }
             }
 
-            // Yield Signs on every RB_1 incoming entry lane
-            IntersectionNode rbNode = graph.GetIntersection("RB_1");
-            if (rbNode != null && rbNode.incomingLanes != null)
+            // Yield Signs on roundabout entry lanes (left curb in LHT)
+            if (graph.intersections != null)
             {
-                for (int i = 0; i < rbNode.incomingLanes.Count; i++)
+                for (int n = 0; n < graph.intersections.Count; n++)
                 {
-                    LaneSegment lane = rbNode.incomingLanes[i];
-                    if (lane == null || lane.TotalLength < 4f)
+                    IntersectionNode rbNode = graph.intersections[n];
+                    if (rbNode == null || rbNode.incomingLanes == null ||
+                        (rbNode.intersectionType != IntersectionType.Roundabout && rbNode.roundaboutRing == null))
                     {
                         continue;
                     }
 
-                    Vector3 endPos = lane.EndPoint;
-                    Vector3 endTan = FlatNormalized(lane.EndTangent);
-                    Vector3 right = new Vector3(endTan.z, 0f, -endTan.x);
-                    Vector3 signPos = endPos - endTan * 2.2f + right * (lane.laneWidth * 0.5f + CurbWidth + 0.55f);
-                    signPos.y = SidewalkHeight;
-                    Quaternion signRot = Quaternion.LookRotation(endTan, Vector3.up);
-                    InstantiateProp(assets.roadSignYieldPrefab, propsRoot, $"Sign_Yield_{lane.laneId}", signPos, signRot, Vector3.one);
+                    for (int i = 0; i < rbNode.incomingLanes.Count; i++)
+                    {
+                        LaneSegment lane = rbNode.incomingLanes[i];
+                        if (lane == null || lane.isRoundaboutArc || lane.TotalLength < 4f)
+                        {
+                            continue;
+                        }
+
+                        Vector3 endPos = lane.EndPoint;
+                        Vector3 endTan = FlatNormalized(lane.EndTangent);
+                        Vector3 right = new Vector3(endTan.z, 0f, -endTan.x);
+                        float curbSide = isLht ? -1f : 1f;
+                        Vector3 signPos = endPos - endTan * 2.2f + right * (curbSide * (lane.laneWidth * 0.5f + CurbWidth + 0.55f));
+                        signPos.y = SidewalkHeight;
+                        Quaternion signRot = Quaternion.LookRotation(endTan, Vector3.up);
+                        InstantiateProp(assets.roadSignYieldPrefab, propsRoot, $"Sign_Yield_{lane.laneId}", signPos, signRot, Vector3.one);
+                    }
+                }
+            }
+
+            // Cubbon Park & Bengaluru park greenery trees
+            if (isBengaluru && graph.parks != null && assets.treePrefab != null)
+            {
+                List<ClearanceSample> roadClear = BuildRoadClearanceSamples(graph);
+                System.Random parkRng = new System.Random(2026);
+                int parkTrees = 0;
+                for (int p = 0; p < graph.parks.Count; p++)
+                {
+                    ParkPolygonData pk = graph.parks[p];
+                    if (pk == null || pk.points == null || pk.points.Count < 3) continue;
+
+                    float minX = float.MaxValue, maxX = float.MinValue, minZ = float.MaxValue, maxZ = float.MinValue;
+                    for (int k = 0; k < pk.points.Count; k++)
+                    {
+                        minX = Mathf.Min(minX, pk.points[k].x);
+                        maxX = Mathf.Max(maxX, pk.points[k].x);
+                        minZ = Mathf.Min(minZ, pk.points[k].z);
+                        maxZ = Mathf.Max(maxZ, pk.points[k].z);
+                    }
+
+                    for (int attempt = 0; attempt < 260 && parkTrees < 55; attempt++)
+                    {
+                        float rx = Mathf.Lerp(minX, maxX, (float)parkRng.NextDouble());
+                        float rz = Mathf.Lerp(minZ, maxZ, (float)parkRng.NextDouble());
+                        var pt = new Vector2(rx, rz);
+                        if (!IsPointInPolygonXZ(pt, pk.points)) continue;
+
+                        bool clear = true;
+                        for (int rc = 0; rc < roadClear.Count; rc++)
+                        {
+                            if ((roadClear[rc].pos - pt).sqrMagnitude < (roadClear[rc].minClearRadius + 4f) * (roadClear[rc].minClearRadius + 4f))
+                            {
+                                clear = false;
+                                break;
+                            }
+                        }
+                        if (!clear) continue;
+
+                        float scale = (float)(1.3 + parkRng.NextDouble() * 0.9);
+                        InstantiateProp(assets.treePrefab, propsRoot, $"ParkTree_{parkTrees++:D2}", new Vector3(rx, 0f, rz), Quaternion.Euler(0f, parkTrees * 41f, 0f), Vector3.one * scale);
+                    }
                 }
             }
         }
@@ -1038,34 +1316,60 @@ namespace SmartCityTraffic.Editor
             List<ClearanceSample> roadClearances = BuildRoadClearanceSamples(graph);
             List<BuildingFootprint> placed = new List<BuildingFootprint>(64);
             System.Random rng = new System.Random(1337);
+            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
 
-            // Deterministic candidate grid across city blocks + targeted perimeter blocks
-            List<Vector2> candidateCenters = new List<Vector2>(160);
-            for (float x = -132f; x <= 132f; x += 14f)
+            List<Vector2> candidateCenters = new List<Vector2>(256);
+            if (isBengaluru && graph.corridors != null)
             {
-                for (float z = -80f; z <= 88f; z += 14f)
+                // Place stylized CBD blocks along major Bengaluru corridors (excluding parks & intersections)
+                for (int c = 0; c < graph.corridors.Count && candidateCenters.Count < 420; c++)
                 {
-                    float jx = x + (float)(rng.NextDouble() * 4.0 - 2.0);
-                    float jz = z + (float)(rng.NextDouble() * 4.0 - 2.0);
-                    candidateCenters.Add(new Vector2(jx, jz));
+                    CorridorSegmentData cor = graph.corridors[c];
+                    if (cor == null || cor.isRoundabout || cor.trimmedCenterlinePoints == null || cor.trimmedCenterlinePoints.Length < 2)
+                    {
+                        continue;
+                    }
+
+                    Vector3[] pts = cor.trimmedCenterlinePoints;
+                    float lateral = cor.roadWidth * 0.5f + 16.5f;
+                    int mid = pts.Length / 2;
+                    Vector3 p = pts[mid];
+                    Vector3 tan = GetPointTangent(pts, mid);
+                    Vector3 right = new Vector3(tan.z, 0f, -tan.x);
+
+                    candidateCenters.Add(new Vector2(p.x + right.x * lateral, p.z + right.z * lateral));
+                    candidateCenters.Add(new Vector2(p.x - right.x * lateral, p.z - right.z * lateral));
+                }
+            }
+            else
+            {
+                for (float x = -132f; x <= 132f; x += 14f)
+                {
+                    for (float z = -80f; z <= 88f; z += 14f)
+                    {
+                        float jx = x + (float)(rng.NextDouble() * 4.0 - 2.0);
+                        float jz = z + (float)(rng.NextDouble() * 4.0 - 2.0);
+                        candidateCenters.Add(new Vector2(jx, jz));
+                    }
                 }
             }
 
             int buildingIndex = 0;
-            for (int i = 0; i < candidateCenters.Count; i++)
+            int maxBuildings = isBengaluru ? 220 : int.MaxValue;
+            for (int i = 0; i < candidateCenters.Count && buildingIndex < maxBuildings; i++)
             {
                 Vector2 center = candidateCenters[i];
-                float halfW = (float)(4.2 + rng.NextDouble() * 4.6); // 8.4..17.6 m full width
-                float halfD = (float)(4.2 + rng.NextDouble() * 4.6);
+                float halfW = isBengaluru ? (float)(6.5 + rng.NextDouble() * 6.0) : (float)(4.2 + rng.NextDouble() * 4.6);
+                float halfD = isBengaluru ? (float)(6.5 + rng.NextDouble() * 6.0) : (float)(4.2 + rng.NextDouble() * 4.6);
 
                 if (!CanPlaceBuilding(center, halfW, halfD, graph, roadClearances, placed))
                 {
                     continue;
                 }
 
-                float height = (float)(9.0 + rng.NextDouble() * 24.0); // 9..33 m (SPEC [8, 34] m)
+                float height = isBengaluru ? (float)(12.0 + rng.NextDouble() * 28.0) : (float)(9.0 + rng.NextDouble() * 24.0);
                 int matIdx = rng.Next(assets.buildingFacades.Length);
-                bool hasUpper = height > 17.0f && rng.NextDouble() > 0.35;
+                bool hasUpper = height > 19.0f && rng.NextDouble() > 0.40;
 
                 BuildingFootprint fp = new BuildingFootprint
                 {
@@ -1084,6 +1388,8 @@ namespace SmartCityTraffic.Editor
         private static List<ClearanceSample> BuildRoadClearanceSamples(RoadGraph graph)
         {
             List<ClearanceSample> samples = new List<ClearanceSample>(1024);
+            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
+            int perCorridorSamples = isBengaluru ? 16 : 64;
 
             if (graph.corridors != null)
             {
@@ -1095,13 +1401,21 @@ namespace SmartCityTraffic.Editor
                         continue;
                     }
 
-                    // Sample full corridor centerline densely (halfWidth + 2.25 curb/sidewalk + 1.5 building margin)
                     float clearR = cor.roadWidth * 0.5f + CurbWidth + SidewalkWidth + 1.5f;
-                    const int count = 64;
-                    for (int s = 0; s < count; s++)
+                    for (int s = 0; s < perCorridorSamples; s++)
                     {
-                        float t = (float)s / (count - 1);
-                        Vector3 p = RoadSplineUtility.EvaluatePosition(cor.controlPoints, t);
+                        float t = (float)s / (perCorridorSamples - 1);
+                        Vector3 p;
+                        if (isBengaluru)
+                        {
+                            float scaled = Mathf.Clamp01(t) * (cor.controlPoints.Length - 1);
+                            int idx = Mathf.Min(cor.controlPoints.Length - 2, Mathf.FloorToInt(scaled));
+                            p = Vector3.Lerp(cor.controlPoints[idx], cor.controlPoints[idx + 1], scaled - idx);
+                        }
+                        else
+                        {
+                            p = RoadSplineUtility.EvaluatePosition(cor.controlPoints, t);
+                        }
                         samples.Add(new ClearanceSample
                         {
                             pos = new Vector2(p.x, p.z),
@@ -1162,11 +1476,33 @@ namespace SmartCityTraffic.Editor
             List<ClearanceSample> roadClearances,
             List<BuildingFootprint> placed)
         {
-            // Keep strictly inside city perimeter
-            if (center.x - halfW < -136f || center.x + halfW > 136f ||
-                center.y - halfD < -82f || center.y + halfD > 92f)
+            bool isBengaluru = graph.topologyMode == CityTopologyMode.BengaluruCBD;
+            if (!isBengaluru)
             {
-                return false;
+                if (center.x - halfW < -136f || center.x + halfW > 136f ||
+                    center.y - halfD < -82f || center.y + halfD > 92f)
+                {
+                    return false;
+                }
+            }
+            else
+            {
+                if (center.x - halfW < -1800f || center.x + halfW > 1950f ||
+                    center.y - halfD < -1800f || center.y + halfD > 1000f)
+                {
+                    return false;
+                }
+
+                if (graph.parks != null)
+                {
+                    for (int p = 0; p < graph.parks.Count; p++)
+                    {
+                        if (graph.parks[p] != null && IsPointInPolygonXZ(center, graph.parks[p].points))
+                        {
+                            return false;
+                        }
+                    }
+                }
             }
 
             // Road / intersection / gate clearance (building AABB + 1.5m already baked into minClearRadius)

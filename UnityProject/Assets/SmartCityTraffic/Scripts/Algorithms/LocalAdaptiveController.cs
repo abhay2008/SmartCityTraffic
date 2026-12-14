@@ -20,12 +20,19 @@ namespace SmartCityTraffic.Algorithms
         public const float MinCompetingScoreForGapOut = 0.25f;
         public const float StarvationOverrideWaitSeconds = 30.0f;
         public const float MinSwitchTargetScore = 0.01f;
+        public const float PhaseSwitchHysteresis = 1.12f;
+        public const float DynamicMaxGreenMinSeconds = 11.0f;
+        public const float DynamicMaxGreenMaxSeconds = 24.0f;
+        public const float BusPriorityBonusPcu = 4.5f;
+        public const float EmergencySafetyMinGreenSeconds = 4.0f;
 
         private float[] _scoreBuffer = Array.Empty<float>();
         private float[] _maxWaitBuffer = Array.Empty<float>();
         private int[] _queueBuffer = Array.Empty<int>();
+        private float[] _queuePcuBuffer = Array.Empty<float>();
         private bool[] _hasVehiclesBuffer = Array.Empty<bool>();
         private bool[] _hasUnblockedServableBuffer = Array.Empty<bool>();
+        private bool[] _hasEmergencyBuffer = Array.Empty<bool>();
         private bool[] _usedLegacyBuffer = Array.Empty<bool>();
         private float[] _unservedSeconds = Array.Empty<float>();
         private float[] _phaseIdleSeconds = Array.Empty<float>();
@@ -47,6 +54,8 @@ namespace SmartCityTraffic.Algorithms
             return ComputePhaseScoreInternal(
                 controller,
                 phaseIndex,
+                out _,
+                out _,
                 out _,
                 out _,
                 out _,
@@ -79,6 +88,7 @@ namespace SmartCityTraffic.Algorithms
             }
 
             int activeQueue = 0;
+            float activeQueuePcu = 0f;
             float activeMinTimeSinceDetection = 999f;
             float activeMaxWait = 0f;
             bool activeAnyServableInStopZone = false;
@@ -91,24 +101,29 @@ namespace SmartCityTraffic.Algorithms
                     controller,
                     p,
                     out int phaseQueue,
+                    out float phaseQueuePcu,
                     out float phaseMinTimeSinceDet,
                     out float phaseMaxWait,
                     out bool phaseHasVehicles,
                     out bool phaseHasUnblockedServable,
                     out bool phaseAnyServableInStopZone,
                     out bool phaseAnyLegacyMode,
-                    out bool phaseAllLanesEmpty);
+                    out bool phaseAllLanesEmpty,
+                    out bool phaseHasEmergency);
 
                 _scoreBuffer[p] = score;
                 _maxWaitBuffer[p] = phaseMaxWait;
                 _queueBuffer[p] = phaseQueue;
+                _queuePcuBuffer[p] = phaseQueuePcu;
                 _hasVehiclesBuffer[p] = phaseHasVehicles;
                 _hasUnblockedServableBuffer[p] = phaseHasUnblockedServable;
+                _hasEmergencyBuffer[p] = phaseHasEmergency;
                 _usedLegacyBuffer[p] = phaseAnyLegacyMode;
 
                 if (p == activeIdx)
                 {
                     activeQueue = phaseQueue;
+                    activeQueuePcu = phaseQueuePcu;
                     activeMinTimeSinceDetection = phaseMinTimeSinceDet;
                     activeMaxWait = phaseMaxWait;
                     activeAnyServableInStopZone = phaseAnyServableInStopZone;
@@ -220,11 +235,27 @@ namespace SmartCityTraffic.Algorithms
             float maxGreen = Mathf.Max(minGreen, currentPhase.maxGreen);
             if (anyOtherHasQueue)
             {
-                float cap = currentPhase.fixedGreenDuration <= 11.0f ? 9.5f : 15.0f;
-                maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, cap));
+                float pressureRatio = _scoreBuffer[activeIdx] / Mathf.Max(0.25f, bestOtherScore);
+                float ratioT = Mathf.Clamp01((pressureRatio - 0.45f) / 1.85f);
+                float dynamicCap = Mathf.Lerp(DynamicMaxGreenMinSeconds, DynamicMaxGreenMaxSeconds, ratioT);
+                maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, dynamicCap));
             }
 
             float elapsed = controller.PhaseElapsed;
+            bool activeHasEmergency = _hasEmergencyBuffer[activeIdx];
+            int emergencyOtherIdx = -1;
+            if (!activeHasEmergency)
+            {
+                for (int offset = 1; offset < phaseCount; offset++)
+                {
+                    int idx = (activeIdx + offset) % phaseCount;
+                    if (_hasEmergencyBuffer[idx] && _hasUnblockedServableBuffer[idx])
+                    {
+                        emergencyOtherIdx = idx;
+                        break;
+                    }
+                }
+            }
 
             bool hasOtherPhase = phaseCount > 1;
             bool shouldSwitch = false;
@@ -238,6 +269,13 @@ namespace SmartCityTraffic.Algorithms
                 remainingOrTarget = Mathf.Max(0f, maxGreen - elapsed);
                 reason = "Single-phase adaptive hold";
             }
+            else if (emergencyOtherIdx >= 0 && elapsed >= EmergencySafetyMinGreenSeconds - 1e-5f)
+            {
+                shouldSwitch = true;
+                nextPhaseIndex = emergencyOtherIdx;
+                remainingOrTarget = 0f;
+                reason = $"EVP Ambulance Preemption -> P{emergencyOtherIdx}";
+            }
             else if (elapsed < minGreen - 1e-5f)
             {
                 remainingOrTarget = Mathf.Max(0f, minGreen - elapsed);
@@ -245,6 +283,11 @@ namespace SmartCityTraffic.Algorithms
             }
             else
             {
+                // Lost-time hysteresis: retain active phase (1.12x) only while >= 2 queued vehicles remain
+                float effectiveActiveScore = (activeQueue >= 2 || activeQueuePcu >= 1.5f)
+                    ? _scoreBuffer[activeIdx] * PhaseSwitchHysteresis
+                    : _scoreBuffer[activeIdx];
+
                 bool maxOut = elapsed >= maxGreen - 1e-5f;
                 bool hardStarvationByWait = mostStarvedIdx >= 0 &&
                     (mostStarvedWait >= 41.0f ||
@@ -255,7 +298,7 @@ namespace SmartCityTraffic.Algorithms
 
                 bool emptyQueueYield = activeQueue == 0 &&
                     elapsed >= Mathf.Max(minGreen, currentPhase.fixedGreenDuration * 0.65f) - 1e-5f &&
-                    bestOtherScore > _scoreBuffer[activeIdx] * 1.25f + 1.0f;
+                    bestOtherScore > effectiveActiveScore * 1.25f + 1.0f;
                 bool gapOut = activeQueue == 0 &&
                     ((activeIdleSeconds > GapOutThresholdSeconds && anyOtherHighDemand) ||
                      anyOtherStarving ||
@@ -364,6 +407,11 @@ namespace SmartCityTraffic.Algorithms
                 Array.Clear(_queueBuffer, 0, _queueBuffer.Length);
             }
 
+            if (_queuePcuBuffer.Length > 0)
+            {
+                Array.Clear(_queuePcuBuffer, 0, _queuePcuBuffer.Length);
+            }
+
             if (_hasVehiclesBuffer.Length > 0)
             {
                 Array.Clear(_hasVehiclesBuffer, 0, _hasVehiclesBuffer.Length);
@@ -372,6 +420,11 @@ namespace SmartCityTraffic.Algorithms
             if (_hasUnblockedServableBuffer.Length > 0)
             {
                 Array.Clear(_hasUnblockedServableBuffer, 0, _hasUnblockedServableBuffer.Length);
+            }
+
+            if (_hasEmergencyBuffer.Length > 0)
+            {
+                Array.Clear(_hasEmergencyBuffer, 0, _hasEmergencyBuffer.Length);
             }
 
             if (_usedLegacyBuffer.Length > 0)
@@ -394,15 +447,18 @@ namespace SmartCityTraffic.Algorithms
             SignalController controller,
             int phaseIndex,
             out int totalQueue,
+            out float totalQueuePcu,
             out float minTimeSinceDetection,
             out float maxWaitSeconds,
             out bool hasVehicles,
             out bool hasUnblockedServable,
             out bool anyServableInStopZone,
             out bool anyLegacyMode,
-            out bool allLanesEmpty)
+            out bool allLanesEmpty,
+            out bool hasEmergencyVehicle)
         {
             totalQueue = 0;
+            totalQueuePcu = 0f;
             minTimeSinceDetection = 999f;
             maxWaitSeconds = 0f;
             hasVehicles = false;
@@ -410,6 +466,7 @@ namespace SmartCityTraffic.Algorithms
             anyServableInStopZone = false;
             anyLegacyMode = false;
             allLanesEmpty = true;
+            hasEmergencyVehicle = false;
 
             if (controller == null || controller.phases == null ||
                 phaseIndex < 0 || phaseIndex >= controller.phases.Count)
@@ -456,11 +513,19 @@ namespace SmartCityTraffic.Algorithms
                     anyServableInStopZone = true;
                 }
 
+                if (demand.hasEmergencyVehicle)
+                {
+                    hasEmergencyVehicle = true;
+                }
+
                 totalQueue += demand.servableQueue;
-                demandSum += QueueWeight * demand.servableQueue +
+                totalQueuePcu += demand.servableQueuePcu;
+                float busBonus = demand.hasBusPriority ? BusPriorityBonusPcu : 0f;
+                demandSum += QueueWeight * demand.servableQueuePcu +
                     OccupancyWeight * demand.servableOccupancy +
                     ArrivalRateWeight * demand.scaledArrivalRate +
-                    demand.blockerClearanceBoost;
+                    demand.blockerClearanceBoost +
+                    busBonus;
 
                 if (demand.maxWaitSeconds > maxWaitSeconds)
                 {
@@ -585,8 +650,10 @@ namespace SmartCityTraffic.Algorithms
                 _scoreBuffer = count > 0 ? new float[count] : Array.Empty<float>();
                 _maxWaitBuffer = count > 0 ? new float[count] : Array.Empty<float>();
                 _queueBuffer = count > 0 ? new int[count] : Array.Empty<int>();
+                _queuePcuBuffer = count > 0 ? new float[count] : Array.Empty<float>();
                 _hasVehiclesBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _hasUnblockedServableBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
+                _hasEmergencyBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _usedLegacyBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _unservedSeconds = count > 0 ? new float[count] : Array.Empty<float>();
                 _phaseIdleSeconds = count > 0 ? new float[count] : Array.Empty<float>();

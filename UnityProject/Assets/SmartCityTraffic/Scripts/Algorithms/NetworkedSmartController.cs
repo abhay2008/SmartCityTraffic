@@ -8,12 +8,18 @@ namespace SmartCityTraffic.Algorithms
 {
     public sealed class NetworkedSmartController : ITrafficController
     {
-        public const string RoundaboutNodeId = "RB_1";
         public const float BackpressureWeight = 0.85f;
         public const float DownstreamWeight = 1.15f;
-        public const float SpillbackOccupancyThreshold = 0.80f;
+        public const float SpillbackRampStartOccupancy = 0.65f;
+        public const float SpillbackOccupancyThreshold = 0.88f;
         public const float SpillbackPenaltyFactor = 0.15f;
-        public const float UpstreamBackpressureEmitThreshold = 0.70f;
+        public const float UpstreamBackpressureEmitThreshold = 0.65f;
+
+        public const float PhaseSwitchHysteresis = 1.12f;
+        public const float DynamicMaxGreenMinSeconds = 11.0f;
+        public const float DynamicMaxGreenMaxSeconds = 24.0f;
+        public const float BusPriorityBonusPcu = 4.5f;
+        public const float EmergencySafetyMinGreenSeconds = 4.0f;
 
         public const float PlatoonBonusWeight = 1.4f;
         public const float PlatoonMaxEtaWindow = 9.0f;
@@ -28,8 +34,10 @@ namespace SmartCityTraffic.Algorithms
         private float[] _scoreBuffer = Array.Empty<float>();
         private float[] _maxWaitBuffer = Array.Empty<float>();
         private int[] _queueBuffer = Array.Empty<int>();
+        private float[] _queuePcuBuffer = Array.Empty<float>();
         private bool[] _hasVehiclesBuffer = Array.Empty<bool>();
         private bool[] _hasUnblockedServableBuffer = Array.Empty<bool>();
+        private bool[] _hasEmergencyBuffer = Array.Empty<bool>();
         private bool[] _usedLegacyBuffer = Array.Empty<bool>();
         private float[] _unservedSeconds = Array.Empty<float>();
         private float[] _phaseIdleSeconds = Array.Empty<float>();
@@ -39,6 +47,8 @@ namespace SmartCityTraffic.Algorithms
         private readonly List<LaneSegment> _candidateLaneScratch = new List<LaneSegment>(8);
         private readonly List<JunctionConnector> _connectorScratch = new List<JunctionConnector>(12);
         private readonly List<NeighborMessage> _outgoingBuffer = new List<NeighborMessage>(12);
+        private readonly HashSet<string> _roundaboutSenderIdsScratch = new HashSet<string>(StringComparer.Ordinal);
+        private RoadGraph _cachedRoadGraph;
 
         public ControlMode Mode => ControlMode.NetworkedSmart;
         public string DisplayName => "Networked Smart";
@@ -63,6 +73,8 @@ namespace SmartCityTraffic.Algorithms
                 controller,
                 phaseIndex,
                 incomingMessages,
+                out _,
+                out _,
                 out _,
                 out _,
                 out _,
@@ -100,6 +112,7 @@ namespace SmartCityTraffic.Algorithms
             }
 
             int activeQueue = 0;
+            float activeQueuePcu = 0f;
             float activeMinTimeSinceDet = 999f;
             float activeMaxWait = 0f;
             bool activeAnyServableInStopZone = false;
@@ -115,6 +128,7 @@ namespace SmartCityTraffic.Algorithms
                     p,
                     incomingMessages,
                     out int phaseQueue,
+                    out float phaseQueuePcu,
                     out float phaseMinTimeSinceDet,
                     out float phaseMaxWait,
                     out bool phaseHasVehicles,
@@ -122,19 +136,23 @@ namespace SmartCityTraffic.Algorithms
                     out bool phaseAnyServableInStopZone,
                     out bool phaseAnyLegacyMode,
                     out bool phaseAllLanesEmpty,
+                    out bool phaseHasEmergency,
                     out bool platoonHold,
                     out bool acceleratedGapOut);
 
                 _scoreBuffer[p] = score;
                 _maxWaitBuffer[p] = phaseMaxWait;
                 _queueBuffer[p] = phaseQueue;
+                _queuePcuBuffer[p] = phaseQueuePcu;
                 _hasVehiclesBuffer[p] = phaseHasVehicles;
                 _hasUnblockedServableBuffer[p] = phaseHasUnblockedServable;
+                _hasEmergencyBuffer[p] = phaseHasEmergency;
                 _usedLegacyBuffer[p] = phaseAnyLegacyMode;
 
                 if (p == activeIdx)
                 {
                     activeQueue = phaseQueue;
+                    activeQueuePcu = phaseQueuePcu;
                     activeMinTimeSinceDet = phaseMinTimeSinceDet;
                     activeMaxWait = phaseMaxWait;
                     activeAnyServableInStopZone = phaseAnyServableInStopZone;
@@ -253,15 +271,38 @@ namespace SmartCityTraffic.Algorithms
                 }
             }
 
+            bool activeDownstreamBlocked = IsPhaseDownstreamBlocked(currentPhase, incomingMessages, myNodeId);
+
+            // Lost-time hysteresis: retain active phase (1.12x) only while activeQueue >= 2 and downstream uncongested
+            float effectiveActiveScore = ((activeQueue >= 2 || activeQueuePcu >= 1.5f) && !activeDownstreamBlocked)
+                ? _scoreBuffer[activeIdx] * PhaseSwitchHysteresis
+                : _scoreBuffer[activeIdx];
+
             float minGreen = Mathf.Max(0.1f, currentPhase.minGreen);
             float maxGreen = Mathf.Max(minGreen, currentPhase.maxGreen);
             if (anyOtherHasQueue)
             {
-                float cap = currentPhase.fixedGreenDuration <= 11.0f ? 9.5f : 15.0f;
-                maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, cap));
+                float pressureRatio = effectiveActiveScore / Mathf.Max(0.25f, bestOtherScore);
+                float ratioT = Mathf.Clamp01((pressureRatio - 0.45f) / 1.85f);
+                float dynamicCap = Mathf.Lerp(DynamicMaxGreenMinSeconds, DynamicMaxGreenMaxSeconds, ratioT);
+                maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, dynamicCap));
             }
 
             float elapsed = controller.PhaseElapsed;
+            bool activeHasEmergency = _hasEmergencyBuffer[activeIdx];
+            int emergencyOtherIdx = -1;
+            if (!activeHasEmergency)
+            {
+                for (int offset = 1; offset < phaseCount; offset++)
+                {
+                    int idx = (activeIdx + offset) % phaseCount;
+                    if (_hasEmergencyBuffer[idx] && _hasUnblockedServableBuffer[idx])
+                    {
+                        emergencyOtherIdx = idx;
+                        break;
+                    }
+                }
+            }
 
             bool hasOtherPhase = phaseCount > 1;
             bool shouldSwitch = false;
@@ -274,6 +315,13 @@ namespace SmartCityTraffic.Algorithms
             {
                 remainingOrTarget = Mathf.Max(0f, maxGreen - elapsed);
                 reason = "Single-phase networked hold";
+            }
+            else if (emergencyOtherIdx >= 0 && elapsed >= EmergencySafetyMinGreenSeconds - 1e-5f)
+            {
+                shouldSwitch = true;
+                nextPhaseIndex = emergencyOtherIdx;
+                remainingOrTarget = 0f;
+                reason = $"EVP Ambulance Preemption -> P{emergencyOtherIdx}";
             }
             else if (elapsed < minGreen - 1e-5f)
             {
@@ -290,7 +338,6 @@ namespace SmartCityTraffic.Algorithms
                 bool hardStarvationByUnserved = longestUnservedIdx >= 0 && longestUnservedWait >= 20.0f;
                 bool hardStarvation = hardStarvationByWait || hardStarvationByUnserved;
 
-                bool activeDownstreamBlocked = IsPhaseDownstreamBlocked(currentPhase, incomingMessages, myNodeId);
                 bool downstreamBlockedSkip = false;
                 int unblockedTargetIdx = -1;
                 if (elapsed >= Mathf.Max(minGreen, 5.5f) - 1e-5f && activeDownstreamBlocked)
@@ -312,7 +359,7 @@ namespace SmartCityTraffic.Algorithms
                     elapsed < 12.0f &&
                     maxCompetingWait < 16.0f &&
                     longestUnservedWait < 13.0f &&
-                    _scoreBuffer[activeIdx] >= bestOtherScore * 0.45f;
+                    effectiveActiveScore >= bestOtherScore * 0.45f;
 
                 if (allowPlatoonHold)
                 {
@@ -325,7 +372,7 @@ namespace SmartCityTraffic.Algorithms
                 {
                     bool emptyQueueYield = activeQueue == 0 &&
                         elapsed >= Mathf.Max(minGreen, currentPhase.fixedGreenDuration * 0.65f) - 1e-5f &&
-                        bestOtherScore > _scoreBuffer[activeIdx] * 1.25f + 1.0f;
+                        bestOtherScore > effectiveActiveScore * 1.25f + 1.0f;
                     bool gapOut = activeQueue == 0 &&
                         ((activeIdleSeconds > gapThreshold && anyOtherHighDemand) ||
                          anyOtherStarving ||
@@ -456,6 +503,7 @@ namespace SmartCityTraffic.Algorithms
                     }
 
                     int platoonCount = 0;
+                    float platoonPcu = 0f;
                     float minEta = 999f;
 
                     IReadOnlyList<IRoadVehicle> outVehicles = outLane.Vehicles;
@@ -480,6 +528,7 @@ namespace SmartCityTraffic.Algorithms
                         if (eta <= PlatoonMaxEtaWindow)
                         {
                             platoonCount++;
+                            platoonPcu += RoadVehicleExtensions.GetPcuWeight(v);
                             if (eta < minEta)
                             {
                                 minEta = eta;
@@ -527,6 +576,7 @@ namespace SmartCityTraffic.Algorithms
                                 if (eta <= PlatoonMaxEtaWindow)
                                 {
                                     platoonCount++;
+                                    platoonPcu += RoadVehicleExtensions.GetPcuWeight(v);
                                     if (eta < minEta)
                                     {
                                         minEta = eta;
@@ -547,11 +597,12 @@ namespace SmartCityTraffic.Algorithms
                             timestamp = simTime,
                             targetApproachOrLaneId = outLane.laneId,
                             platoonSize = platoonCount,
+                            platoonPcu = platoonPcu,
                             platoonEtaSeconds = minEta,
                             downstreamOccupancy = outOcc,
                             backpressureValue = 0f,
                             roundaboutThrottleFactor = 0f,
-                            summary = $"Platoon({platoonCount}) -> {outLane.toNodeId} ETA {minEta:F1}s"
+                            summary = $"Platoon({platoonPcu:F1} PCU) -> {outLane.toNodeId} ETA {minEta:F1}s"
                         });
                     }
                 }
@@ -612,6 +663,11 @@ namespace SmartCityTraffic.Algorithms
                 Array.Clear(_queueBuffer, 0, _queueBuffer.Length);
             }
 
+            if (_queuePcuBuffer.Length > 0)
+            {
+                Array.Clear(_queuePcuBuffer, 0, _queuePcuBuffer.Length);
+            }
+
             if (_hasVehiclesBuffer.Length > 0)
             {
                 Array.Clear(_hasVehiclesBuffer, 0, _hasVehiclesBuffer.Length);
@@ -620,6 +676,11 @@ namespace SmartCityTraffic.Algorithms
             if (_hasUnblockedServableBuffer.Length > 0)
             {
                 Array.Clear(_hasUnblockedServableBuffer, 0, _hasUnblockedServableBuffer.Length);
+            }
+
+            if (_hasEmergencyBuffer.Length > 0)
+            {
+                Array.Clear(_hasEmergencyBuffer, 0, _hasEmergencyBuffer.Length);
             }
 
             if (_usedLegacyBuffer.Length > 0)
@@ -645,6 +706,7 @@ namespace SmartCityTraffic.Algorithms
             int phaseIndex,
             IReadOnlyList<NeighborMessage> incomingMessages,
             out int totalQueue,
+            out float totalQueuePcu,
             out float minTimeSinceDetection,
             out float maxWaitSeconds,
             out bool hasVehicles,
@@ -652,10 +714,12 @@ namespace SmartCityTraffic.Algorithms
             out bool anyServableInStopZone,
             out bool anyLegacyMode,
             out bool allLanesEmpty,
+            out bool hasEmergencyVehicle,
             out bool platoonHoldActive,
             out bool acceleratedGapOut)
         {
             totalQueue = 0;
+            totalQueuePcu = 0f;
             minTimeSinceDetection = 999f;
             maxWaitSeconds = 0f;
             hasVehicles = false;
@@ -663,6 +727,7 @@ namespace SmartCityTraffic.Algorithms
             anyServableInStopZone = false;
             anyLegacyMode = false;
             allLanesEmpty = true;
+            hasEmergencyVehicle = false;
             platoonHoldActive = false;
             acceleratedGapOut = false;
 
@@ -682,14 +747,14 @@ namespace SmartCityTraffic.Algorithms
                 ? controller.intersectionNode.nodeId
                 : string.Empty;
 
-            float rbThrottleTau = ExtractRoundaboutThrottle(incomingMessages, myNodeId);
+            float rbThrottleTau = ExtractRoundaboutThrottle(incomingMessages, myNodeId, _roundaboutSenderIdsScratch);
             float rbAttenuation = 1.0f - RoundaboutThrottleStrength * rbThrottleTau;
 
             LocalAdaptiveController.CollectUniqueIncomingLanes(phase, _laneScratch);
 
             float totalScore = 0f;
-            bool hasAnyRb1Connector = false;
-            bool hasNonRb1Demand = false;
+            bool hasAnyRbConnector = false;
+            bool hasNonRbDemand = false;
 
             for (int i = 0; i < _laneScratch.Count; i++)
             {
@@ -721,12 +786,20 @@ namespace SmartCityTraffic.Algorithms
                     anyServableInStopZone = true;
                 }
 
+                if (demand.hasEmergencyVehicle)
+                {
+                    hasEmergencyVehicle = true;
+                }
+
                 int q = demand.servableQueue;
-                float xi = demand.servableVehicleCount;
+                float qPcu = demand.servableQueuePcu;
+                float xiPcu = demand.servableTotalPcu > 0f ? demand.servableTotalPcu : demand.servableVehicleCount;
                 float rhoI = demand.servableOccupancy;
                 float lambdaI = demand.scaledArrivalRate;
+                float inCapPcu = inLane != null ? inLane.StorageCapacityPcu : 10f;
 
                 totalQueue += q;
+                totalQueuePcu += qPcu;
                 if (demand.maxWaitSeconds > maxWaitSeconds)
                 {
                     maxWaitSeconds = demand.maxWaitSeconds;
@@ -739,25 +812,27 @@ namespace SmartCityTraffic.Algorithms
 
                 CollectPhaseConnectorsFromLane(phase, inLane, _connectorScratch);
 
+                float busBonus = demand.hasBusPriority ? BusPriorityBonusPcu : 0f;
                 float laneLocalDemand =
                     LocalAdaptiveController.OccupancyWeight * rhoI +
-                    LocalAdaptiveController.ArrivalRateWeight * lambdaI;
+                    LocalAdaptiveController.ArrivalRateWeight * lambdaI +
+                    busBonus;
 
                 if (_connectorScratch.Count > 0)
                 {
-                    int totalConnMatched = 0;
+                    float totalConnMatchedPcu = 0f;
                     if (!demand.usedLegacyTelemetry && demand.servableVehicleCount > 0)
                     {
                         for (int cIdx = 0; cIdx < _connectorScratch.Count; cIdx++)
                         {
-                            totalConnMatched += MovementDemandHelper.CountUnblockedConnectorVehicles(
+                            totalConnMatchedPcu += MovementDemandHelper.ComputeUnblockedConnectorPcu(
                                 inLane,
                                 phase,
                                 _connectorScratch[cIdx]);
                         }
                     }
 
-                    bool useConnWeights = !demand.usedLegacyTelemetry && totalConnMatched > 0;
+                    bool useConnWeights = !demand.usedLegacyTelemetry && totalConnMatchedPcu > 0.01f;
                     float invCount = 1.0f / _connectorScratch.Count;
                     float pressureSum = 0f;
                     float spillRbFactorSum = 0f;
@@ -768,47 +843,52 @@ namespace SmartCityTraffic.Algorithms
                     for (int cIdx = 0; cIdx < _connectorScratch.Count; cIdx++)
                     {
                         JunctionConnector c = _connectorScratch[cIdx];
-                        int connVehCount = useConnWeights
-                            ? MovementDemandHelper.CountUnblockedConnectorVehicles(inLane, phase, c)
-                            : 0;
-                        if (useConnWeights && connVehCount <= 0)
+                        float connVehPcu = useConnWeights
+                            ? MovementDemandHelper.ComputeUnblockedConnectorPcu(inLane, phase, c)
+                            : 0f;
+                        if (useConnWeights && connVehPcu <= 0.01f)
                         {
                             continue;
                         }
 
                         float weight = useConnWeights
-                            ? (float)connVehCount / totalConnMatched
+                            ? connVehPcu / totalConnMatchedPcu
                             : invCount;
 
                         LaneSegment outLane = c.outgoingLane;
-                        bool leadsToRb1 = LeadsToRoundabout(outLane);
+                        bool leadsToRb = LeadsToRoundabout(outLane, _roundaboutSenderIdsScratch, GetRoadGraphCached());
 
-                        if (leadsToRb1)
+                        if (leadsToRb)
                         {
-                            hasAnyRb1Connector = true;
+                            hasAnyRbConnector = true;
                         }
                         else if (useConnWeights
-                            ? connVehCount > 0
-                            : (q > 0 || xi > 0f || rhoI > 0.05f))
+                            ? connVehPcu > 0.01f
+                            : (q > 0 || xiPcu > 0f || rhoI > 0.05f))
                         {
-                            hasNonRb1Demand = true;
+                            hasNonRbDemand = true;
                         }
 
-                        float connRbFactor = leadsToRb1 ? effectiveRbAttenuation : 1.0f;
+                        float connRbFactor = leadsToRb ? effectiveRbAttenuation : 1.0f;
 
-                        float xj = 0f;
+                        float xjPcu = 0f;
                         float rhoJ = 0f;
+                        float outCapPcu = 10f;
                         if (outLane != null)
                         {
+                            outCapPcu = outLane.StorageCapacityPcu;
                             DetectorTelemetry outTel = LocalAdaptiveController.ReadLaneTelemetry(outLane);
                             if (MovementDemandHelper.ShouldUseLegacyTelemetry(outLane))
                             {
-                                xj = Mathf.Max(outTel.totalVehicleCount, outTel.queueCount);
+                                float fallbackTotal = outTel.totalPcu > 0f ? outTel.totalPcu : Mathf.Max(outTel.totalVehicleCount, outTel.queueCount);
+                                xjPcu = fallbackTotal;
                             }
                             else
                             {
-                                int movingOut = Mathf.Max(0, outTel.totalVehicleCount - outTel.queueCount);
-                                xj = outTel.queueCount + 0.45f * movingOut;
+                                float qOutPcu = outTel.queuePcu > 0f ? outTel.queuePcu : outTel.queueCount;
+                                float totOutPcu = outTel.totalPcu > 0f ? outTel.totalPcu : outTel.totalVehicleCount;
+                                float movingOutPcu = Mathf.Max(0f, totOutPcu - qOutPcu);
+                                xjPcu = qOutPcu + 0.45f * movingOutPcu;
                             }
 
                             rhoJ = Mathf.Clamp01(outTel.occupancy);
@@ -825,8 +905,11 @@ namespace SmartCityTraffic.Algorithms
                             anyBelowPhysicalSpillback = true;
                         }
 
-                        float pij = Mathf.Max(0f, xi - DownstreamWeight * xj);
-                        float sSpill = rhoJ >= SpillbackOccupancyThreshold ? SpillbackPenaltyFactor : 1.0f;
+                        // Capacity-normalized finite-storage backpressure (normalizes short CBD links vs long arterials)
+                        float upSat = Mathf.Clamp01(Mathf.Max(rhoI, xiPcu / inCapPcu));
+                        float downSat = Mathf.Clamp01(Mathf.Max(rhoJ, xjPcu / outCapPcu));
+                        float pij = Mathf.Max(0f, upSat - DownstreamWeight * downSat) * inCapPcu * (1.0f - 0.35f * downSat);
+                        float sSpill = ComputeSmoothSpillbackDamping(rhoJ);
                         if (sSpill > maxSpillFactor)
                         {
                             maxSpillFactor = sSpill;
@@ -834,7 +917,7 @@ namespace SmartCityTraffic.Algorithms
 
                         float factor = sSpill * connRbFactor;
                         spillRbFactorSum += weight * factor;
-                        pressureSum += weight * (1.35f * LocalAdaptiveController.QueueWeight * q + BackpressureWeight * pij) * factor;
+                        pressureSum += weight * (1.35f * LocalAdaptiveController.QueueWeight * qPcu + BackpressureWeight * pij) * factor;
                     }
 
                     totalScore += pressureSum;
@@ -849,19 +932,18 @@ namespace SmartCityTraffic.Algorithms
                 }
                 else
                 {
-                    // Fallback when a phase has servedIncomingLanes without explicit connectors
-                    if (q > 0 || xi > 0f || rhoI > 0.05f)
+                    if (q > 0 || xiPcu > 0f || rhoI > 0.05f)
                     {
-                        hasNonRb1Demand = true;
+                        hasNonRbDemand = true;
                     }
 
-                    totalScore += (1.35f * LocalAdaptiveController.QueueWeight * q + BackpressureWeight * xi) +
+                    totalScore += (1.35f * LocalAdaptiveController.QueueWeight * qPcu + BackpressureWeight * xiPcu) +
                         laneLocalDemand + demand.blockerClearanceBoost;
                 }
             }
 
             // Platoon Feed-Forward (Green Wave)
-            float phasePlatoonFactor = ComputePhasePlatoonAttenuation(phase, rbAttenuation);
+            float phasePlatoonFactor = ComputePhasePlatoonAttenuation(phase, rbAttenuation, _roundaboutSenderIdsScratch, GetRoadGraphCached());
             float platoonBonus = EvaluatePlatoonFeedForward(
                 controller,
                 phase,
@@ -878,7 +960,7 @@ namespace SmartCityTraffic.Algorithms
                 (Mathf.Exp(LocalAdaptiveController.AntiStarvationRate * clampedWait) - 1.0f);
             totalScore += antiStarvation;
 
-            acceleratedGapOut = rbThrottleTau > 0f && hasAnyRb1Connector && !hasNonRb1Demand;
+            acceleratedGapOut = rbThrottleTau > 0f && hasAnyRbConnector && !hasNonRbDemand;
             return totalScore;
         }
 
@@ -921,7 +1003,7 @@ namespace SmartCityTraffic.Algorithms
                     continue;
                 }
 
-                int effectivePlatoonSize = msg.platoonSize;
+                float effectivePlatoonSize = msg.platoonPcu > 0f ? msg.platoonPcu : msg.platoonSize;
                 float effectiveEta = msg.platoonEtaSeconds;
                 bool movementAwarePlatoon = targetLane != null && !MovementDemandHelper.ShouldUseLegacyTelemetry(targetLane);
 
@@ -930,7 +1012,7 @@ namespace SmartCityTraffic.Algorithms
                     IReadOnlyList<IRoadVehicle> laneVehicles = targetLane.Vehicles;
                     float laneLen = Mathf.Max(1.0f, targetLane.TotalLength);
                     int totalMovingOnLane = 0;
-                    int phaseMovingOnLane = 0;
+                    float phaseMovingPcuOnLane = 0f;
                     float minPhaseEta = 999f;
 
                     if (laneVehicles != null)
@@ -952,7 +1034,7 @@ namespace SmartCityTraffic.Algorithms
                             totalMovingOnLane++;
                             if (MovementDemandHelper.IsVehicleInPhase(rv, phase))
                             {
-                                phaseMovingOnLane++;
+                                phaseMovingPcuOnLane += RoadVehicleExtensions.GetPcuWeight(rv);
                                 if (vehEta < minPhaseEta)
                                 {
                                     minPhaseEta = vehEta;
@@ -963,12 +1045,12 @@ namespace SmartCityTraffic.Algorithms
 
                     if (totalMovingOnLane > 0)
                     {
-                        if (phaseMovingOnLane <= 0)
+                        if (phaseMovingPcuOnLane <= 0.01f)
                         {
                             continue;
                         }
 
-                        effectivePlatoonSize = phaseMovingOnLane;
+                        effectivePlatoonSize = phaseMovingPcuOnLane;
                         effectiveEta = minPhaseEta;
                     }
                     else
@@ -1156,8 +1238,10 @@ namespace SmartCityTraffic.Algorithms
 
         private static float ExtractRoundaboutThrottle(
             IReadOnlyList<NeighborMessage> incomingMessages,
-            string myNodeId)
+            string myNodeId,
+            HashSet<string> roundaboutSenderIds)
         {
+            roundaboutSenderIds?.Clear();
             if (incomingMessages == null || incomingMessages.Count == 0)
             {
                 return 0f;
@@ -1175,6 +1259,11 @@ namespace SmartCityTraffic.Algorithms
                 if (!IsMessageTargetedAtNode(msg, myNodeId))
                 {
                     continue;
+                }
+
+                if (roundaboutSenderIds != null && !string.IsNullOrEmpty(msg.senderNodeId))
+                {
+                    roundaboutSenderIds.Add(msg.senderNodeId);
                 }
 
                 float tau = Mathf.Clamp01(msg.roundaboutThrottleFactor);
@@ -1254,7 +1343,11 @@ namespace SmartCityTraffic.Algorithms
             }
         }
 
-        private static float ComputePhasePlatoonAttenuation(SignalPhase phase, float rbAttenuation)
+        private static float ComputePhasePlatoonAttenuation(
+            SignalPhase phase,
+            float rbAttenuation,
+            HashSet<string> roundaboutSenderIds,
+            RoadGraph roadGraph)
         {
             if (phase == null || phase.allowedConnectors == null || phase.allowedConnectors.Count == 0)
             {
@@ -1264,7 +1357,7 @@ namespace SmartCityTraffic.Algorithms
             for (int i = 0; i < phase.allowedConnectors.Count; i++)
             {
                 JunctionConnector c = phase.allowedConnectors[i];
-                if (c != null && !LeadsToRoundabout(c.outgoingLane))
+                if (c != null && !LeadsToRoundabout(c.outgoingLane, roundaboutSenderIds, roadGraph))
                 {
                     return 1.0f;
                 }
@@ -1273,10 +1366,58 @@ namespace SmartCityTraffic.Algorithms
             return rbAttenuation;
         }
 
-        private static bool LeadsToRoundabout(LaneSegment outgoingLane)
+        public static float ComputeSmoothSpillbackDamping(float occupancy)
         {
-            return outgoingLane != null &&
-                string.Equals(outgoingLane.toNodeId, RoundaboutNodeId, StringComparison.Ordinal);
+            if (occupancy <= SpillbackRampStartOccupancy)
+            {
+                return 1.0f;
+            }
+
+            if (occupancy >= SpillbackOccupancyThreshold)
+            {
+                return SpillbackPenaltyFactor;
+            }
+
+            float t = Mathf.Clamp01((occupancy - SpillbackRampStartOccupancy) /
+                                    (SpillbackOccupancyThreshold - SpillbackRampStartOccupancy));
+            float smooth = t * t * (3.0f - 2.0f * t);
+            return Mathf.Lerp(1.0f, SpillbackPenaltyFactor, smooth);
+        }
+
+        private RoadGraph GetRoadGraphCached()
+        {
+            if (_cachedRoadGraph == null)
+            {
+                _cachedRoadGraph = UnityEngine.Object.FindAnyObjectByType<RoadGraph>();
+            }
+            return _cachedRoadGraph;
+        }
+
+        private static bool LeadsToRoundabout(
+            LaneSegment outgoingLane,
+            HashSet<string> roundaboutSenderIds,
+            RoadGraph roadGraph)
+        {
+            if (outgoingLane == null || string.IsNullOrEmpty(outgoingLane.toNodeId))
+            {
+                return false;
+            }
+
+            if (roundaboutSenderIds != null && roundaboutSenderIds.Contains(outgoingLane.toNodeId))
+            {
+                return true;
+            }
+
+            if (roadGraph != null)
+            {
+                IntersectionNode dest = roadGraph.GetIntersection(outgoingLane.toNodeId);
+                if (dest != null && (dest.roundaboutRing != null || dest.intersectionType == IntersectionType.Roundabout))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private static bool IsSignalizedDestination(LaneSegment outgoingLane)
@@ -1451,8 +1592,10 @@ namespace SmartCityTraffic.Algorithms
                 _scoreBuffer = count > 0 ? new float[count] : Array.Empty<float>();
                 _maxWaitBuffer = count > 0 ? new float[count] : Array.Empty<float>();
                 _queueBuffer = count > 0 ? new int[count] : Array.Empty<int>();
+                _queuePcuBuffer = count > 0 ? new float[count] : Array.Empty<float>();
                 _hasVehiclesBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _hasUnblockedServableBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
+                _hasEmergencyBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _usedLegacyBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _unservedSeconds = count > 0 ? new float[count] : Array.Empty<float>();
                 _phaseIdleSeconds = count > 0 ? new float[count] : Array.Empty<float>();

@@ -80,26 +80,68 @@ namespace SmartCityTraffic.Tests.PlayMode
             Assert.Less(metrics.MaxWaitSeconds, 75.0f, "Detected potential deadlock (maxWaitSeconds >= 75 s).");
             Assert.Greater(metrics.AverageSpeedMps, 0.5f, "Active traffic appears stalled (averageSpeedMps <= 0.5).");
 
-            // All 6 junctions traversed.
-            string[] expectedJunctions = { "J4_A", "J4_B", "J4_C", "JT_1", "JT_2", "RB_1" };
-            for (int i = 0; i < expectedJunctions.Length; i++)
+            // Junction & one-way coverage checks
+            bool isBengaluru = controllerMgr != null && controllerMgr.roadGraph != null &&
+                               controllerMgr.roadGraph.topologyMode == CityTopologyMode.BengaluruCBD;
+            if (isBengaluru)
             {
-                string jId = expectedJunctions[i];
-                Assert.Greater(
-                    metrics.GetJunctionTraversalCount(jId),
-                    0,
-                    $"Junction '{jId}' had zero vehicle traversals during 90 s rush-hour run.");
-            }
+                string[] blrLandmarks = { "N_6", "N_90", "N_74", "N_9", "N_60", "N_59" };
+                int traversedLandmarks = 0;
+                for (int i = 0; i < blrLandmarks.Length; i++)
+                {
+                    if (metrics.GetJunctionTraversalCount(blrLandmarks[i]) > 0)
+                    {
+                        traversedLandmarks++;
+                    }
+                }
+                Assert.GreaterOrEqual(traversedLandmarks, 3, "Expected at least 3 major Bengaluru CBD landmarks traversed in 90 s.");
 
-            // All 4 one-way corridors traversed.
-            string[] expectedOneWays = { "Seg_Bypass_SW", "Seg_Loop_SE", "Seg_Feeder_NW", "Seg_Relief_NE" };
-            for (int i = 0; i < expectedOneWays.Length; i++)
+                int traversedSignalized = 0;
+                for (int i = 0; i < controllerMgr.signalControllers.Count; i++)
+                {
+                    SmartCityTraffic.Signals.SignalController sc = controllerMgr.signalControllers[i];
+                    if (sc != null && sc.intersectionNode != null &&
+                        metrics.GetJunctionTraversalCount(sc.intersectionNode.nodeId) > 0)
+                    {
+                        traversedSignalized++;
+                    }
+                }
+                Assert.GreaterOrEqual(traversedSignalized, 12, "Expected >= 12 Bengaluru signalized junctions traversed in 90 s.");
+
+                int traversedOneWays = 0;
+                var corridors = controllerMgr.roadGraph.corridors;
+                for (int i = 0; i < corridors.Count; i++)
+                {
+                    if (corridors[i] != null && corridors[i].isOneWay &&
+                        metrics.GetCorridorTraversalCount(corridors[i].corridorId) > 0)
+                    {
+                        traversedOneWays++;
+                    }
+                }
+                Assert.GreaterOrEqual(traversedOneWays, 20, "Expected >= 20 Bengaluru one-way corridors traversed in 90 s.");
+            }
+            else
             {
-                string cId = expectedOneWays[i];
-                Assert.Greater(
-                    metrics.GetCorridorTraversalCount(cId),
-                    0,
-                    $"One-way corridor '{cId}' had zero traversals during 90 s rush-hour run.");
+                string[] expectedJunctions = { "J4_A", "J4_B", "J4_C", "JT_1", "JT_2", "RB_1" };
+                for (int i = 0; i < expectedJunctions.Length; i++)
+                {
+                    string jId = expectedJunctions[i];
+                    Assert.Greater(
+                        metrics.GetJunctionTraversalCount(jId),
+                        0,
+                        $"Junction '{jId}' had zero vehicle traversals during 90 s rush-hour run.");
+                }
+
+                // All 4 one-way corridors traversed.
+                string[] expectedOneWays = { "Seg_Bypass_SW", "Seg_Loop_SE", "Seg_Feeder_NW", "Seg_Relief_NE" };
+                for (int i = 0; i < expectedOneWays.Length; i++)
+                {
+                    string cId = expectedOneWays[i];
+                    Assert.Greater(
+                        metrics.GetCorridorTraversalCount(cId),
+                        0,
+                        $"One-way corridor '{cId}' had zero traversals during 90 s rush-hour run.");
+                }
             }
 
             // Verify every active vehicle has a legal route obeying one-ways and no U-turns.

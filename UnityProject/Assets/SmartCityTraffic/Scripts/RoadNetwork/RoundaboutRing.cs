@@ -11,6 +11,8 @@ namespace SmartCityTraffic.RoadNetwork
         public float centerIslandRadius = 10.0f;
         public float ringRadius = 14.0f;
         public float outerApronRadius = 17.5f;
+        [Tooltip("True for Indian Left-Hand Traffic (clockwise circulation, yield to right).")]
+        public bool isClockwise = true;
 
         [Header("Yield-on-Entry Gap Rules")]
         public float criticalGapMeters = 15.0f;
@@ -18,7 +20,7 @@ namespace SmartCityTraffic.RoadNetwork
         public float deadlockWaitThresholdSeconds = 18.0f;
         public float deadlockImmediateClearMeters = 8.5f;
 
-        [Header("Circulating CCW Arcs")]
+        [Header("Circulating Ring Arcs")]
         public List<LaneSegment> circulatingArcs = new List<LaneSegment>();
 
         public float GetCirculatingOccupancy()
@@ -268,8 +270,11 @@ namespace SmartCityTraffic.RoadNetwork
             ref float minTtcSeconds)
         {
             float vehAngle = GetWorldAngleRad(vehPos);
-            float ccwDeltaToEntry = NormalizeAngle0To2Pi(targetAngle - vehAngle);
-            float downstreamArc = (2f * Mathf.PI - ccwDeltaToEntry) * ringRadius;
+            // Clockwise (LHT): angle decreases along motion, so upstream traffic approaches from vehAngle > targetAngle (right side).
+            float deltaToEntry = isClockwise
+                ? NormalizeAngle0To2Pi(vehAngle - targetAngle)
+                : NormalizeAngle0To2Pi(targetAngle - vehAngle);
+            float downstreamArc = (2f * Mathf.PI - deltaToEntry) * ringRadius;
 
             if (downstreamArc < 3.5f)
             {
@@ -282,7 +287,7 @@ namespace SmartCityTraffic.RoadNetwork
                 return;
             }
 
-            float rawGapMeters = ccwDeltaToEntry * ringRadius;
+            float rawGapMeters = deltaToEntry * ringRadius;
             float gapMeters = Mathf.Max(0f, rawGapMeters - v.Length * 0.5f);
             if (gapMeters < minGapMeters)
             {

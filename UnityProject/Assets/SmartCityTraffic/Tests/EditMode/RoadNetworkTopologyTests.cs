@@ -92,17 +92,18 @@ namespace SmartCityTraffic.Tests.EditMode
         }
 
         [Test]
-        public void RB1_HasFourCcwArcsAtRadius14MetersAndClosedRingConnectors()
+        public void RB1_HasFourCwArcsAtRadius14MetersAndClosedRingConnectors()
         {
             IntersectionNode rb1 = _graph.GetIntersection("RB_1");
             Assert.IsNotNull(rb1);
             Assert.IsNotNull(rb1.roundaboutRing);
+            Assert.IsTrue(rb1.roundaboutRing.isClockwise, "RB_1 must use Indian LHT clockwise circulation.");
             Assert.AreEqual(14.0f, rb1.roundaboutRing.ringRadius, 0.01f);
 
             List<LaneSegment> arcs = rb1.roundaboutRing.circulatingArcs;
-            Assert.AreEqual(4, arcs.Count, "RB_1 must have 4 CCW circulating arcs.");
+            Assert.AreEqual(4, arcs.Count, "RB_1 must have 4 clockwise circulating arcs.");
 
-            string[] expectedIds = { "RB1_Arc_SE_N", "RB1_Arc_N_W", "RB1_Arc_W_SW", "RB1_Arc_SW_SE" };
+            string[] expectedIds = { "RB1_Arc_N_SE", "RB1_Arc_SE_SW", "RB1_Arc_SW_W", "RB1_Arc_W_N" };
             for (int i = 0; i < expectedIds.Length; i++)
             {
                 LaneSegment arc = arcs[i];
@@ -123,11 +124,11 @@ namespace SmartCityTraffic.Tests.EditMode
                     {
                         Vector2 prev = new Vector2(pts[p - 1].x - rb1.centerPosition.x, pts[p - 1].z - rb1.centerPosition.z);
                         float cross = prev.x * delta.y - prev.y * delta.x;
-                        Assert.Greater(cross, 0f, $"Arc '{arc.laneId}' must progress CCW around RB_1.");
+                        Assert.Less(cross, 0f, $"Arc '{arc.laneId}' must progress clockwise around RB_1.");
                     }
                 }
 
-                // Each arc must connect forward to the next CCW arc and to an exit road.
+                // Each arc must connect forward to the next CW arc and to an exit road.
                 LaneSegment expectedNextArc = arcs[(i + 1) % arcs.Count];
                 bool hasContinue = false;
                 bool hasExit = false;
@@ -146,7 +147,7 @@ namespace SmartCityTraffic.Tests.EditMode
                     }
                 }
 
-                Assert.IsTrue(hasContinue, $"Arc '{arc.laneId}' must continue CCW to '{expectedNextArc.laneId}'.");
+                Assert.IsTrue(hasContinue, $"Arc '{arc.laneId}' must continue clockwise to '{expectedNextArc.laneId}'.");
                 Assert.IsTrue(hasExit, $"Arc '{arc.laneId}' must have an exit connector.");
             }
         }
@@ -329,6 +330,47 @@ namespace SmartCityTraffic.Tests.EditMode
         {
             float mod = Mathf.Repeat(angleDeg, 90f);
             return Mathf.Min(mod, 90f - mod);
+        }
+
+        [Test]
+        public void BengaluruCBD_LoadsValidLhtGraph_WithSignalsParksAndClockwiseRoundabout()
+        {
+            var go = new GameObject("TestBengaluruCBD");
+            try
+            {
+                RoadGraph blr = CityTopologyBuilder.BuildInto(go.transform, CityTopologyMode.BengaluruCBD);
+                Assert.IsNotNull(blr);
+                Assert.AreEqual(CityTopologyMode.BengaluruCBD, blr.topologyMode);
+                Assert.IsTrue(blr.isLeftHandTraffic, "Bengaluru CBD must use Indian LHT.");
+                Assert.Greater(blr.intersections.Count, 50);
+                Assert.Greater(blr.corridors.Count, 300);
+                Assert.GreaterOrEqual(blr.parks.Count, 1, "Expected Cubbon Park polygon in BengaluruCBD graph.");
+
+                string[] landmarks = { "N_6", "N_90", "N_74", "N_9", "N_60", "N_59" };
+                for (int i = 0; i < landmarks.Length; i++)
+                {
+                    IntersectionNode lm = blr.GetIntersection(landmarks[i]);
+                    Assert.IsNotNull(lm, $"Expected Bengaluru landmark node '{landmarks[i]}'.");
+                }
+
+                List<SmartCityTraffic.Signals.SignalController> controllers =
+                    SmartCityTraffic.Signals.JunctionPhaseBuilder.BuildAllSignalControllers(blr);
+                Assert.GreaterOrEqual(controllers.Count, 20);
+                for (int i = 0; i < controllers.Count; i++)
+                {
+                    SmartCityTraffic.Signals.SignalController sc = controllers[i];
+                    for (int p = 0; p < sc.phases.Count; p++)
+                    {
+                        Assert.IsTrue(
+                            SmartCityTraffic.Signals.ConflictMatrix.ValidatePhaseConflictFree(sc.phases[p], out string err),
+                            $"Bengaluru junction '{sc.intersectionNode.nodeId}' phase {p} failed conflict check: {err}");
+                    }
+                }
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(go);
+            }
         }
 
         private HashSet<string> CollectReachableSinkGates(LaneSegment startLane)

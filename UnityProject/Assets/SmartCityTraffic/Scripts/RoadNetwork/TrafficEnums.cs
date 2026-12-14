@@ -32,7 +32,11 @@ namespace SmartCityTraffic.RoadNetwork
     {
         CompactCar = 0,
         Sedan = 1,
-        VanBus = 2
+        VanBus = 2,
+        TwoWheeler = 3,
+        AutoRickshaw = 4,
+        BmtcBus = 5,
+        Ambulance = 6
     }
 
     public enum NeighborMessageType
@@ -40,5 +44,28 @@ namespace SmartCityTraffic.RoadNetwork
         PlatoonFeedForward = 0,
         BackpressureReport = 1,
         RoundaboutThrottle = 2
+    }
+
+    public enum CityTopologyMode
+    {
+        BengaluruCBD = 0,
+        CompactDistrictLHT = 1
+    }
+
+    public enum SimulationScenario
+    {
+        NormalDay = 0,
+        MorningRushInbound = 1,
+        EveningPeakOutbound = 2,
+        RainSlowdown = 3
+    }
+
+    public enum MapOverlayProvider
+    {
+        Off = 0,
+        OsmFallback = 1,
+        CartoDark = 2,
+        GoogleRoadmap = 3,
+        GoogleSatellite = 4
     }
 }

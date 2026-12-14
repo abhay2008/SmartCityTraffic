@@ -22,6 +22,7 @@ namespace SmartCityTraffic.TrafficAI
         public float spawnRatePerMinute = 50.0f;
         public bool rushHourActive;
         public float rushHourMultiplier = 1.85f;
+        public SimulationScenario activeScenario = SimulationScenario.NormalDay;
         public int maxActiveVehicles = 140;
         public int randomSeed = 42;
 
@@ -43,8 +44,20 @@ namespace SmartCityTraffic.TrafficAI
             set => drivenExternally = value;
         }
 
-        public float EffectiveSpawnRatePerMinute =>
-            Mathf.Max(0f, spawnRatePerMinute) * (rushHourActive ? Mathf.Max(1.0f, rushHourMultiplier) : 1.0f);
+        public float EffectiveSpawnRatePerMinute
+        {
+            get
+            {
+                float scenarioMult = activeScenario switch
+                {
+                    SimulationScenario.MorningRushInbound => Mathf.Max(1.0f, rushHourMultiplier),
+                    SimulationScenario.EveningPeakOutbound => Mathf.Max(1.0f, rushHourMultiplier),
+                    SimulationScenario.RainSlowdown => 1.15f,
+                    _ => rushHourActive ? Mathf.Max(1.0f, rushHourMultiplier) : 1.0f
+                };
+                return Mathf.Max(0f, spawnRatePerMinute) * scenarioMult;
+            }
+        }
 
         private void Awake()
         {
@@ -102,6 +115,46 @@ namespace SmartCityTraffic.TrafficAI
         public void SetRushHour(bool active)
         {
             rushHourActive = active;
+            if (active && activeScenario == SimulationScenario.NormalDay)
+            {
+                activeScenario = SimulationScenario.MorningRushInbound;
+            }
+            else if (!active && (activeScenario == SimulationScenario.MorningRushInbound || activeScenario == SimulationScenario.EveningPeakOutbound))
+            {
+                activeScenario = SimulationScenario.NormalDay;
+            }
+        }
+
+        public void SetScenario(SimulationScenario scenario)
+        {
+            activeScenario = scenario;
+            rushHourActive = scenario == SimulationScenario.MorningRushInbound ||
+                             scenario == SimulationScenario.EveningPeakOutbound;
+            if (metricsManager != null)
+            {
+                metricsManager.SetActiveScenario(scenario);
+            }
+        }
+
+        public VehicleAgent SpawnAmbulanceEVP()
+        {
+            EnsureInitialized();
+            if (roadGraph == null || _spawnerGates.Count == 0)
+            {
+                return null;
+            }
+
+            float ambLen = GetArchetypeLength(VehicleArchetype.Ambulance);
+            for (int attempt = 0; attempt < _spawnerGates.Count; attempt++)
+            {
+                BoundaryGate gate = _spawnerGates[(_rng.Next(_spawnerGates.Count) + attempt) % _spawnerGates.Count];
+                if (TrySpawnAtGate(gate, VehicleArchetype.Ambulance, ambLen, 0, out VehicleAgent amb))
+                {
+                    return amb;
+                }
+            }
+
+            return null;
         }
 
         public void StepSpawner(float dt)
@@ -435,6 +488,16 @@ namespace SmartCityTraffic.TrafficAI
         private VehicleArchetype ChooseArchetype()
         {
             double roll = _rng.NextDouble();
+            if (roadGraph != null && roadGraph.topologyMode == CityTopologyMode.BengaluruCBD)
+            {
+                // Realistic Bengaluru CBD IRC:106 mix: 38% 2W, 20% Auto, 14% Compact, 18% Sedan, 10% BMTC Bus
+                if (roll < 0.38) return VehicleArchetype.TwoWheeler;
+                if (roll < 0.58) return VehicleArchetype.AutoRickshaw;
+                if (roll < 0.72) return VehicleArchetype.CompactCar;
+                if (roll < 0.90) return VehicleArchetype.Sedan;
+                return VehicleArchetype.BmtcBus;
+            }
+
             if (roll < 0.35)
             {
                 return VehicleArchetype.CompactCar;
@@ -452,8 +515,12 @@ namespace SmartCityTraffic.TrafficAI
         {
             switch (archetype)
             {
+                case VehicleArchetype.TwoWheeler: return 2.0f;
+                case VehicleArchetype.AutoRickshaw: return 2.7f;
                 case VehicleArchetype.CompactCar: return 3.8f;
                 case VehicleArchetype.VanBus: return 6.2f;
+                case VehicleArchetype.BmtcBus: return 9.0f;
+                case VehicleArchetype.Ambulance: return 5.6f;
                 default: return 4.5f;
             }
         }
@@ -462,6 +529,11 @@ namespace SmartCityTraffic.TrafficAI
         {
             switch (archetype)
             {
+                case VehicleArchetype.TwoWheeler:
+                case VehicleArchetype.AutoRickshaw:
+                case VehicleArchetype.BmtcBus:
+                case VehicleArchetype.Ambulance:
+                    return null; // Use tailored procedural dimensions & styling for Bengaluru IRC:106 vehicles
                 case VehicleArchetype.CompactCar: return compactCarPrefab;
                 case VehicleArchetype.VanBus: return vanBusPrefab;
                 default: return sedanPrefab;
@@ -473,7 +545,19 @@ namespace SmartCityTraffic.TrafficAI
             float len = 4.5f;
             float wid = 1.85f;
             float hgt = 1.50f;
-            if (archetype == VehicleArchetype.CompactCar)
+            if (archetype == VehicleArchetype.TwoWheeler)
+            {
+                len = 2.0f;
+                wid = 0.80f;
+                hgt = 1.15f;
+            }
+            else if (archetype == VehicleArchetype.AutoRickshaw)
+            {
+                len = 2.7f;
+                wid = 1.35f;
+                hgt = 1.70f;
+            }
+            else if (archetype == VehicleArchetype.CompactCar)
             {
                 len = 3.8f;
                 wid = 1.75f;
@@ -483,6 +567,18 @@ namespace SmartCityTraffic.TrafficAI
             {
                 len = 6.2f;
                 wid = 2.15f;
+                hgt = 2.45f;
+            }
+            else if (archetype == VehicleArchetype.BmtcBus)
+            {
+                len = 9.0f;
+                wid = 2.45f;
+                hgt = 3.00f;
+            }
+            else if (archetype == VehicleArchetype.Ambulance)
+            {
+                len = 5.6f;
+                wid = 2.05f;
                 hgt = 2.45f;
             }
 

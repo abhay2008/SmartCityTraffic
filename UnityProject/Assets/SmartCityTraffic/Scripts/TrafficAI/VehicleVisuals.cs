@@ -36,12 +36,14 @@ namespace SmartCityTraffic.TrafficAI
 
         [Header("Paint Selection")]
         public int paintColorIndex = -1;
+        public bool isEmergencyVehicle;
 
         private MaterialPropertyBlock _mpb;
         private bool _initialized;
         private bool _lastBrakeState;
         private bool _lastLeftBlinkState;
         private bool _lastRightBlinkState;
+        private bool _lastSirenPhase;
         private bool _hasAppliedInitialState;
 
         private void Awake()
@@ -75,6 +77,28 @@ namespace SmartCityTraffic.TrafficAI
             ApplySignalRenderers(rightSignalRenderers, false);
 
             _initialized = true;
+        }
+
+        public void ConfigureArchetypeStyle(SmartCityTraffic.RoadNetwork.VehicleArchetype archetype, int colorIndex)
+        {
+            EnsurePropertyBlock();
+            isEmergencyVehicle = archetype == SmartCityTraffic.RoadNetwork.VehicleArchetype.Ambulance;
+            if (archetype == SmartCityTraffic.RoadNetwork.VehicleArchetype.AutoRickshaw)
+            {
+                ApplyColorToRenderers(bodyRenderers, new Color(0.14f, 0.56f, 0.24f, 1f), Color.black); // Bengaluru green-yellow auto
+            }
+            else if (archetype == SmartCityTraffic.RoadNetwork.VehicleArchetype.BmtcBus)
+            {
+                ApplyColorToRenderers(bodyRenderers, new Color(0.12f, 0.45f, 0.78f, 1f), Color.black); // BMTC Vajra/City blue
+            }
+            else if (archetype == SmartCityTraffic.RoadNetwork.VehicleArchetype.Ambulance)
+            {
+                ApplyColorToRenderers(bodyRenderers, new Color(0.96f, 0.96f, 0.98f, 1f), new Color(0.12f, 0.02f, 0.02f, 1f));
+            }
+            else if (colorIndex >= 0)
+            {
+                ApplyPaintColor(colorIndex);
+            }
         }
 
         public void ApplyPaintColor(int colorIndex)

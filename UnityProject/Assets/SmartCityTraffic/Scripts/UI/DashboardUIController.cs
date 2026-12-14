@@ -14,6 +14,18 @@ namespace SmartCityTraffic.UI
     public class DashboardUIController : MonoBehaviour
     {
         public static readonly string[] JunctionIds = { "J4_A", "J4_B", "J4_C", "JT_1", "JT_2", "RB_1" };
+        public static (string nodeId, string label)[] GetBengaluruLandmarks()
+        {
+            return new[]
+            {
+                ("N_6", "Anil Kumble"),
+                ("N_90", "Trinity Circle"),
+                ("N_74", "Cash Pharm"),
+                ("N_9", "Richmond Cir"),
+                ("N_60", "Queen's Cir"),
+                ("N_59", "Hudson Cir")
+            };
+        }
 
         [Header("Scene Dependencies")]
         public RoadGraph roadGraph;
@@ -22,6 +34,7 @@ namespace SmartCityTraffic.UI
         public SimulationMetricsManager metricsManager;
         public CityCameraController cameraController;
         public TacticalMapOverlay tacticalOverlay;
+        public BengaluruMapOverlay mapOverlay;
         public JunctionInspectorPanel inspectorPanel;
 
         [Header("Canvas & Containers")]
@@ -52,6 +65,24 @@ namespace SmartCityTraffic.UI
         [SerializeField] private Button rushHourButton;
         [SerializeField] private Text rushHourButtonText;
         [SerializeField] private Button resetMetricsButton;
+
+        [Header("Map Overlay & Scenario Controls")]
+        [SerializeField] private Button mapOsmButton;
+        [SerializeField] private Button mapDarkButton;
+        [SerializeField] private Button mapGoogleRoadButton;
+        [SerializeField] private Button mapGoogleSatButton;
+        [SerializeField] private Button mapOffButton;
+        [SerializeField] private Slider mapOpacitySlider;
+        [SerializeField] private Text mapOpacityLabel;
+        [SerializeField] private Button scenarioNormalButton;
+        [SerializeField] private Button scenarioAmRushButton;
+        [SerializeField] private Button scenarioPmPeakButton;
+        [SerializeField] private Button scenarioRainButton;
+        [SerializeField] private Button spawnAmbulanceButton;
+        [SerializeField] private Button incidentToggleButton;
+        [SerializeField] private Text incidentToggleButtonText;
+        [SerializeField] private Button exportCsvButton;
+        [SerializeField] private List<string> activeJunctionPresetIds = new List<string>(6);
 
         [Header("Live Telemetry Readouts")]
         [SerializeField] private Text activeVehiclesText;
@@ -175,12 +206,12 @@ namespace SmartCityTraffic.UI
             leftPanel.anchorMax = new Vector2(0f, 1f);
             leftPanel.pivot = new Vector2(0f, 1f);
             leftPanel.anchoredPosition = new Vector2(18f, -18f);
-            leftPanel.sizeDelta = new Vector2(348f, 0f);
+            leftPanel.sizeDelta = new Vector2(368f, 0f);
             UiStyleHelper.AddPanelBorder(leftPanel, UiStyleHelper.PanelBorder, 1.0f);
 
             VerticalLayoutGroup rootLayout = leftPanel.gameObject.AddComponent<VerticalLayoutGroup>();
-            rootLayout.padding = new RectOffset(10, 10, 10, 10);
-            rootLayout.spacing = 7f;
+            rootLayout.padding = new RectOffset(10, 10, 8, 8);
+            rootLayout.spacing = 5f;
             rootLayout.childControlWidth = true;
             rootLayout.childControlHeight = true;
             rootLayout.childForceExpandWidth = true;
@@ -193,7 +224,7 @@ namespace SmartCityTraffic.UI
             // Header Bar (always visible even when collapsed)
             RectTransform headerBar = UiStyleHelper.CreatePanel("HeaderBar", leftPanel, UiStyleHelper.HeaderBackground);
             LayoutElement headerLe = headerBar.gameObject.AddComponent<LayoutElement>();
-            headerLe.preferredHeight = 40f;
+            headerLe.preferredHeight = 36f;
 
             HorizontalLayoutGroup headerLayout = headerBar.gameObject.AddComponent<HorizontalLayoutGroup>();
             headerLayout.padding = new RectOffset(10, 6, 4, 4);
@@ -203,13 +234,16 @@ namespace SmartCityTraffic.UI
             headerLayout.childForceExpandWidth = false;
             headerLayout.childForceExpandHeight = true;
 
-            Text title = UiStyleHelper.CreateText("TitleText", headerBar, "SMART CITY TRAFFIC", 15, UiStyleHelper.AccentCyan, FontStyle.Bold, TextAnchor.MiddleLeft);
+            string titleLabel = (roadGraph != null && roadGraph.topologyMode == CityTopologyMode.BengaluruCBD)
+                ? "BENGALURU CBD TRAFFIC (LHT)"
+                : "SMART CITY TRAFFIC (LHT)";
+            Text title = UiStyleHelper.CreateText("TitleText", headerBar, titleLabel, 14, UiStyleHelper.AccentCyan, FontStyle.Bold, TextAnchor.MiddleLeft);
             LayoutElement titleLe = title.gameObject.AddComponent<LayoutElement>();
             titleLe.flexibleWidth = 1f;
 
-            collapseButton = UiStyleHelper.CreateButton("CollapseButton", headerBar, "Hide HUD", 12, UiStyleHelper.ButtonNormal, out collapseButtonText);
+            collapseButton = UiStyleHelper.CreateButton("CollapseButton", headerBar, "Hide HUD", 11, UiStyleHelper.ButtonNormal, out collapseButtonText);
             LayoutElement collapseLe = collapseButton.gameObject.AddComponent<LayoutElement>();
-            collapseLe.preferredWidth = 86f;
+            collapseLe.preferredWidth = 82f;
 
             // Collapsible Body
             GameObject bodyGo = new GameObject("DashboardBody", typeof(RectTransform));
@@ -217,7 +251,7 @@ namespace SmartCityTraffic.UI
             hudBodyContainer = bodyGo;
 
             VerticalLayoutGroup bodyLayout = bodyGo.AddComponent<VerticalLayoutGroup>();
-            bodyLayout.spacing = 7f;
+            bodyLayout.spacing = 5f;
             bodyLayout.childControlWidth = true;
             bodyLayout.childControlHeight = true;
             bodyLayout.childForceExpandWidth = true;
@@ -225,6 +259,7 @@ namespace SmartCityTraffic.UI
 
             BuildCameraAndJunctionSection(bodyGo.GetComponent<RectTransform>());
             BuildAlgorithmSection(bodyGo.GetComponent<RectTransform>());
+            BuildMapOverlaySection(bodyGo.GetComponent<RectTransform>());
             BuildSpeedAndDemandSection(bodyGo.GetComponent<RectTransform>());
             BuildMetricsSection(bodyGo.GetComponent<RectTransform>());
 
@@ -274,6 +309,14 @@ namespace SmartCityTraffic.UI
 
         public Button GetJunctionButton(string nodeId)
         {
+            for (int i = 0; i < activeJunctionPresetIds.Count && i < junctionButtons.Count; i++)
+            {
+                if (string.Equals(activeJunctionPresetIds[i], nodeId, StringComparison.Ordinal))
+                {
+                    return junctionButtons[i];
+                }
+            }
+
             for (int i = 0; i < JunctionIds.Length && i < junctionButtons.Count; i++)
             {
                 if (string.Equals(JunctionIds[i], nodeId, StringComparison.Ordinal))
@@ -344,17 +387,17 @@ namespace SmartCityTraffic.UI
 
                 if (throughputText != null)
                 {
-                    throughputText.text = $"Throughput: {snap.throughputVehiclesPerMinute:F1} veh/min ({snap.completedVehicleCount} done)";
+                    throughputText.text = $"Throughput: {snap.throughputVehiclesPerMinute:F1} veh/m ({snap.throughputPcuPerMinute:F1} PCU/m)";
                 }
 
                 if (avgWaitText != null)
                 {
-                    avgWaitText.text = $"Avg Wait: {snap.averageWaitSeconds:F2} s";
+                    avgWaitText.text = $"Avg Delay: {snap.averageDelayPerPcuSeconds:F2} s/PCU (Wait {snap.averageWaitSeconds:F2} s)";
                 }
 
                 if (maxWaitText != null)
                 {
-                    maxWaitText.text = $"Max Wait: {snap.maxWaitSeconds:F2} s";
+                    maxWaitText.text = $"Max Wait: {snap.maxWaitSeconds:F2} s | Spillbacks: {snap.spillbackEvents}";
                 }
 
                 if (avgSpeedText != null)
@@ -396,25 +439,61 @@ namespace SmartCityTraffic.UI
             overviewButton = UiStyleHelper.CreateButton("OverviewButton", viewRow, "Overview", 12, UiStyleHelper.ButtonNormal, out _);
             overviewButton.gameObject.AddComponent<LayoutElement>().preferredWidth = 84f;
 
-            // 3x2 Junction Quick-Jump Grid
+            // 3x2 Junction / Landmark Quick-Jump Grid
             junctionButtons.Clear();
+            activeJunctionPresetIds.Clear();
             RectTransform gridGo = new GameObject("JunctionPresetGrid", typeof(RectTransform)).GetComponent<RectTransform>();
             gridGo.SetParent(section, false);
             GridLayoutGroup grid = gridGo.gameObject.AddComponent<GridLayoutGroup>();
-            grid.cellSize = new Vector2(100f, 28f);
-            grid.spacing = new Vector2(6f, 6f);
+            grid.cellSize = new Vector2(107f, 26f);
+            grid.spacing = new Vector2(5f, 5f);
             grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
             grid.constraintCount = 3;
 
             LayoutElement gridLe = gridGo.gameObject.AddComponent<LayoutElement>();
-            gridLe.preferredHeight = 62f;
+            gridLe.preferredHeight = 58f;
 
-            for (int i = 0; i < JunctionIds.Length; i++)
+            bool isBengaluru = roadGraph != null && roadGraph.topologyMode == CityTopologyMode.BengaluruCBD;
+            if (isBengaluru)
             {
-                string jId = JunctionIds[i];
-                Button btn = UiStyleHelper.CreateButton($"Btn_{jId}", gridGo, jId, 12, UiStyleHelper.ButtonNormal, out _);
-                junctionButtons.Add(btn);
+                (string nodeId, string label)[] landmarks = GetBengaluruLandmarks();
+                for (int i = 0; i < landmarks.Length; i++)
+                {
+                    (string nid, string lbl) = landmarks[i];
+                    activeJunctionPresetIds.Add(nid);
+                    Button btn = UiStyleHelper.CreateButton($"Btn_{nid}", gridGo, lbl, 11, UiStyleHelper.ButtonNormal, out _);
+                    junctionButtons.Add(btn);
+                }
             }
+            else
+            {
+                for (int i = 0; i < JunctionIds.Length; i++)
+                {
+                    string jId = JunctionIds[i];
+                    activeJunctionPresetIds.Add(jId);
+                    Button btn = UiStyleHelper.CreateButton($"Btn_{jId}", gridGo, jId, 11, UiStyleHelper.ButtonNormal, out _);
+                    junctionButtons.Add(btn);
+                }
+            }
+        }
+
+        private void BuildMapOverlaySection(RectTransform parent)
+        {
+            RectTransform section = CreateSection(parent, "MapOverlaySection", "MAP OVERLAY (GOOGLE / OSM)", out VerticalLayoutGroup vlg);
+            vlg.spacing = 4f;
+
+            RectTransform row = CreateRow(section, "MapProviderRow", 26f, 4f);
+            mapOsmButton = UiStyleHelper.CreateButton("Btn_MapOSM", row, "OSM", 10, UiStyleHelper.ButtonActive, out _);
+            mapDarkButton = UiStyleHelper.CreateButton("Btn_MapDark", row, "Dark", 10, UiStyleHelper.ButtonNormal, out _);
+            mapGoogleRoadButton = UiStyleHelper.CreateButton("Btn_MapGRoad", row, "G-Road", 10, UiStyleHelper.ButtonNormal, out _);
+            mapGoogleSatButton = UiStyleHelper.CreateButton("Btn_MapGSat", row, "G-Sat", 10, UiStyleHelper.ButtonNormal, out _);
+            mapOffButton = UiStyleHelper.CreateButton("Btn_MapOff", row, "Off", 10, UiStyleHelper.ButtonNormal, out _);
+
+            mapOpacityLabel = UiStyleHelper.CreateText("MapOpacityLabel", section, "Overlay Opacity: 85%", 11, UiStyleHelper.TextPrimary, FontStyle.Normal, TextAnchor.MiddleLeft);
+            mapOpacityLabel.gameObject.AddComponent<LayoutElement>().preferredHeight = 16f;
+
+            mapOpacitySlider = UiStyleHelper.CreateSlider("MapOpacitySlider", section, 0f, 1f, 0.85f);
+            mapOpacitySlider.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
         }
 
         private void BuildAlgorithmSection(RectTransform parent)
@@ -462,12 +541,23 @@ namespace SmartCityTraffic.UI
             spawnRateSlider = UiStyleHelper.CreateSlider("SpawnRateSlider", section, 10f, 120f, 50f);
             spawnRateSlider.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
 
-            RectTransform actionRow = CreateRow(section, "ActionRow", 32f, 6f);
-            rushHourButton = UiStyleHelper.CreateButton("Btn_RushHour", actionRow, "Rush-Hour Spike: OFF", 11, UiStyleHelper.ButtonNormal, out rushHourButtonText);
-            rushHourButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.35f;
+            RectTransform actionRow = CreateRow(section, "ActionRow", 28f, 5f);
+            rushHourButton = UiStyleHelper.CreateButton("Btn_RushHour", actionRow, "Rush-Hour: OFF", 11, UiStyleHelper.ButtonNormal, out rushHourButtonText);
+            rushHourButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.25f;
 
-            resetMetricsButton = UiStyleHelper.CreateButton("Btn_ResetMetrics", actionRow, "Reset Metrics", 11, UiStyleHelper.ButtonDanger, out _);
-            resetMetricsButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
+            resetMetricsButton = UiStyleHelper.CreateButton("Btn_ResetMetrics", actionRow, "Reset", 11, UiStyleHelper.ButtonDanger, out _);
+            resetMetricsButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 0.85f;
+
+            RectTransform scenarioRow = CreateRow(section, "ScenarioRow", 26f, 4f);
+            scenarioNormalButton = UiStyleHelper.CreateButton("Btn_ScenNormal", scenarioRow, "Normal", 10, UiStyleHelper.ButtonActive, out _);
+            scenarioAmRushButton = UiStyleHelper.CreateButton("Btn_ScenAmRush", scenarioRow, "AM Rush", 10, UiStyleHelper.ButtonNormal, out _);
+            scenarioPmPeakButton = UiStyleHelper.CreateButton("Btn_ScenPmPeak", scenarioRow, "PM Peak", 10, UiStyleHelper.ButtonNormal, out _);
+            scenarioRainButton = UiStyleHelper.CreateButton("Btn_ScenRain", scenarioRow, "Rain", 10, UiStyleHelper.ButtonNormal, out _);
+
+            RectTransform toolsRow = CreateRow(section, "ToolsRow", 28f, 4f);
+            spawnAmbulanceButton = UiStyleHelper.CreateButton("Btn_SpawnEvp", toolsRow, "Ambulance EVP", 10, UiStyleHelper.ButtonAlert, out _);
+            incidentToggleButton = UiStyleHelper.CreateButton("Btn_Incident", toolsRow, "Block Road", 10, UiStyleHelper.ButtonNormal, out incidentToggleButtonText);
+            exportCsvButton = UiStyleHelper.CreateButton("Btn_ExportCsv", toolsRow, "Export CSV", 10, UiStyleHelper.ButtonNormal, out _);
         }
 
         private void BuildMetricsSection(RectTransform parent)
@@ -549,7 +639,7 @@ namespace SmartCityTraffic.UI
                 overviewButton.onClick.AddListener(HandleOverviewButtonClicked);
             }
 
-            for (int i = 0; i < JunctionIds.Length && i < junctionButtons.Count; i++)
+            for (int i = 0; i < junctionButtons.Count; i++)
             {
                 Button btn = junctionButtons[i];
                 if (btn == null)
@@ -557,7 +647,10 @@ namespace SmartCityTraffic.UI
                     continue;
                 }
 
-                string capturedId = JunctionIds[i];
+                string capturedId = i < activeJunctionPresetIds.Count
+                    ? activeJunctionPresetIds[i]
+                    : (i < JunctionIds.Length ? JunctionIds[i] : string.Empty);
+                if (string.IsNullOrEmpty(capturedId)) continue;
                 btn.onClick.RemoveAllListeners();
                 btn.onClick.AddListener(() => OnJumpToJunctionClicked(capturedId));
             }
@@ -620,6 +713,84 @@ namespace SmartCityTraffic.UI
             {
                 resetMetricsButton.onClick.RemoveAllListeners();
                 resetMetricsButton.onClick.AddListener(HandleResetMetricsClicked);
+            }
+
+            if (mapOsmButton != null)
+            {
+                mapOsmButton.onClick.RemoveAllListeners();
+                mapOsmButton.onClick.AddListener(() => SelectMapProvider(MapOverlayProvider.OsmFallback));
+            }
+
+            if (mapDarkButton != null)
+            {
+                mapDarkButton.onClick.RemoveAllListeners();
+                mapDarkButton.onClick.AddListener(() => SelectMapProvider(MapOverlayProvider.CartoDark));
+            }
+
+            if (mapGoogleRoadButton != null)
+            {
+                mapGoogleRoadButton.onClick.RemoveAllListeners();
+                mapGoogleRoadButton.onClick.AddListener(() => SelectMapProvider(MapOverlayProvider.GoogleRoadmap));
+            }
+
+            if (mapGoogleSatButton != null)
+            {
+                mapGoogleSatButton.onClick.RemoveAllListeners();
+                mapGoogleSatButton.onClick.AddListener(() => SelectMapProvider(MapOverlayProvider.GoogleSatellite));
+            }
+
+            if (mapOffButton != null)
+            {
+                mapOffButton.onClick.RemoveAllListeners();
+                mapOffButton.onClick.AddListener(() => SelectMapProvider(MapOverlayProvider.Off));
+            }
+
+            if (mapOpacitySlider != null)
+            {
+                mapOpacitySlider.onValueChanged.RemoveAllListeners();
+                mapOpacitySlider.onValueChanged.AddListener(HandleMapOpacityChanged);
+            }
+
+            if (scenarioNormalButton != null)
+            {
+                scenarioNormalButton.onClick.RemoveAllListeners();
+                scenarioNormalButton.onClick.AddListener(() => SelectScenario(SimulationScenario.NormalDay));
+            }
+
+            if (scenarioAmRushButton != null)
+            {
+                scenarioAmRushButton.onClick.RemoveAllListeners();
+                scenarioAmRushButton.onClick.AddListener(() => SelectScenario(SimulationScenario.MorningRushInbound));
+            }
+
+            if (scenarioPmPeakButton != null)
+            {
+                scenarioPmPeakButton.onClick.RemoveAllListeners();
+                scenarioPmPeakButton.onClick.AddListener(() => SelectScenario(SimulationScenario.EveningPeakOutbound));
+            }
+
+            if (scenarioRainButton != null)
+            {
+                scenarioRainButton.onClick.RemoveAllListeners();
+                scenarioRainButton.onClick.AddListener(() => SelectScenario(SimulationScenario.RainSlowdown));
+            }
+
+            if (spawnAmbulanceButton != null)
+            {
+                spawnAmbulanceButton.onClick.RemoveAllListeners();
+                spawnAmbulanceButton.onClick.AddListener(HandleSpawnAmbulanceClicked);
+            }
+
+            if (incidentToggleButton != null)
+            {
+                incidentToggleButton.onClick.RemoveAllListeners();
+                incidentToggleButton.onClick.AddListener(HandleIncidentModeToggled);
+            }
+
+            if (exportCsvButton != null)
+            {
+                exportCsvButton.onClick.RemoveAllListeners();
+                exportCsvButton.onClick.AddListener(HandleExportCsvClicked);
             }
 
             _listenersWired = true;
@@ -734,6 +905,104 @@ namespace SmartCityTraffic.UI
             RefreshTelemetry();
         }
 
+        public void SelectMapProvider(MapOverlayProvider provider)
+        {
+            ResolveSceneReferences();
+            if (mapOverlay != null)
+            {
+                mapOverlay.SetProvider(provider);
+                UpdateMapProviderHighlights(mapOverlay.ActiveProvider);
+            }
+        }
+
+        private void HandleMapOpacityChanged(float value)
+        {
+            ResolveSceneReferences();
+            if (mapOverlay != null)
+            {
+                mapOverlay.SetOpacity(value);
+            }
+
+            if (mapOpacityLabel != null)
+            {
+                mapOpacityLabel.text = $"Overlay Opacity: {Mathf.RoundToInt(Mathf.Clamp01(value) * 100f)}%";
+            }
+        }
+
+        public void SelectScenario(SimulationScenario scenario)
+        {
+            ResolveSceneReferences();
+            if (trafficSpawner != null)
+            {
+                trafficSpawner.SetScenario(scenario);
+            }
+            else if (metricsManager != null)
+            {
+                metricsManager.SetActiveScenario(scenario);
+            }
+
+            UpdateScenarioHighlights(scenario);
+            UpdateRushHourVisuals(trafficSpawner != null && trafficSpawner.rushHourActive);
+        }
+
+        private void HandleSpawnAmbulanceClicked()
+        {
+            ResolveSceneReferences();
+            if (trafficSpawner != null)
+            {
+                VehicleAgent amb = trafficSpawner.SpawnAmbulanceEVP();
+                if (amb != null && cameraController != null && !cameraController.Is2DMapMode)
+                {
+                    cameraController.FollowVehicle(amb);
+                }
+            }
+        }
+
+        private void HandleIncidentModeToggled()
+        {
+            ResolveSceneReferences();
+            if (cameraController != null)
+            {
+                bool next = !cameraController.IncidentClickMode;
+                cameraController.SetIncidentClickMode(next);
+                if (incidentToggleButtonText != null)
+                {
+                    incidentToggleButtonText.text = next ? "Block: ON" : "Block Road";
+                }
+                UiStyleHelper.SetButtonHighlight(incidentToggleButton, next, UiStyleHelper.ButtonAlert);
+            }
+        }
+
+        private void HandleExportCsvClicked()
+        {
+            ResolveSceneReferences();
+            if (metricsManager != null)
+            {
+                string path = metricsManager.ExportBenchmarkCsv();
+                if (activeModeStatusText != null)
+                {
+                    activeModeStatusText.text = $"CSV Exported: {System.IO.Path.GetFileName(path)}";
+                }
+            }
+        }
+
+        private void UpdateMapProviderHighlights(MapOverlayProvider provider)
+        {
+            UiStyleHelper.SetButtonHighlight(mapOsmButton, provider == MapOverlayProvider.OsmFallback);
+            UiStyleHelper.SetButtonHighlight(mapDarkButton, provider == MapOverlayProvider.CartoDark);
+            UiStyleHelper.SetButtonHighlight(mapGoogleRoadButton, provider == MapOverlayProvider.GoogleRoadmap);
+            UiStyleHelper.SetButtonHighlight(mapGoogleSatButton, provider == MapOverlayProvider.GoogleSatellite);
+            UiStyleHelper.SetButtonHighlight(mapOffButton, provider == MapOverlayProvider.Off);
+        }
+
+        private void UpdateScenarioHighlights(SimulationScenario scenario)
+        {
+            UiStyleHelper.SetButtonHighlight(scenarioNormalButton, scenario == SimulationScenario.NormalDay);
+            UiStyleHelper.SetButtonHighlight(scenarioAmRushButton, scenario == SimulationScenario.MorningRushInbound);
+            UiStyleHelper.SetButtonHighlight(scenarioPmPeakButton, scenario == SimulationScenario.EveningPeakOutbound);
+            UiStyleHelper.SetButtonHighlight(scenarioRainButton, scenario == SimulationScenario.RainSlowdown);
+        }
+
         private void SyncControlsFromSimulation()
         {
             ControlMode mode = controllerManager != null ? controllerManager.ActiveMode : ControlMode.NetworkedSmart;
@@ -758,6 +1027,20 @@ namespace SmartCityTraffic.UI
             bool rush = trafficSpawner != null && trafficSpawner.rushHourActive;
             UpdateRushHourVisuals(rush);
             UpdateTimeScaleHighlights(_activeTimeScaleSetting);
+            UpdateScenarioHighlights(trafficSpawner != null ? trafficSpawner.activeScenario : SimulationScenario.NormalDay);
+
+            if (mapOverlay != null)
+            {
+                UpdateMapProviderHighlights(mapOverlay.ActiveProvider);
+                if (mapOpacitySlider != null)
+                {
+                    mapOpacitySlider.SetValueWithoutNotify(mapOverlay.OverlayOpacity);
+                }
+                if (mapOpacityLabel != null)
+                {
+                    mapOpacityLabel.text = $"Overlay Opacity: {Mathf.RoundToInt(mapOverlay.OverlayOpacity * 100f)}%";
+                }
+            }
         }
 
         private void UpdateViewModeVisuals(bool is2DMap)
@@ -772,10 +1055,13 @@ namespace SmartCityTraffic.UI
 
         private void UpdateJunctionHighlights(string selectedNodeId)
         {
-            for (int i = 0; i < JunctionIds.Length && i < junctionButtons.Count; i++)
+            for (int i = 0; i < junctionButtons.Count; i++)
             {
+                string id = i < activeJunctionPresetIds.Count
+                    ? activeJunctionPresetIds[i]
+                    : (i < JunctionIds.Length ? JunctionIds[i] : string.Empty);
                 bool active = !string.IsNullOrEmpty(selectedNodeId) &&
-                              string.Equals(JunctionIds[i], selectedNodeId, StringComparison.Ordinal);
+                              string.Equals(id, selectedNodeId, StringComparison.Ordinal);
                 UiStyleHelper.SetButtonHighlight(junctionButtons[i], active);
             }
         }
@@ -880,6 +1166,11 @@ namespace SmartCityTraffic.UI
             if (tacticalOverlay == null)
             {
                 tacticalOverlay = UnityEngine.Object.FindAnyObjectByType<TacticalMapOverlay>();
+            }
+
+            if (mapOverlay == null)
+            {
+                mapOverlay = UnityEngine.Object.FindAnyObjectByType<BengaluruMapOverlay>();
             }
         }
 

@@ -188,7 +188,10 @@ namespace SmartCityTraffic.UI
             if (headerText != null)
             {
                 string typeLabel = node != null ? FormatIntersectionType(node.intersectionType) : "Unknown";
-                headerText.text = $"{inspectedNodeId}  [{typeLabel}]";
+                string display = node != null && !string.IsNullOrEmpty(node.displayName)
+                    ? $"{node.displayName} ({inspectedNodeId})"
+                    : inspectedNodeId;
+                headerText.text = $"{display}  [{typeLabel}]";
             }
 
             if (node != null && node.intersectionType == IntersectionType.Roundabout)

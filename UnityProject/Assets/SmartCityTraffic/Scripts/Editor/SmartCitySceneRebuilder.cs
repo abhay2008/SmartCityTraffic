@@ -24,6 +24,17 @@ namespace SmartCityTraffic.Editor
         [MenuItem("SmartCity/Rebuild Scene")]
         public static void RebuildAll()
         {
+            RebuildAll(CityTopologyMode.BengaluruCBD);
+        }
+
+        [MenuItem("SmartCity/Rebuild Compact District (LHT)")]
+        public static void RebuildCompactDistrict()
+        {
+            RebuildAll(CityTopologyMode.CompactDistrictLHT);
+        }
+
+        public static void RebuildAll(CityTopologyMode mode)
+        {
             SmartCityAssetBundle assets = MaterialAndPrefabFactory.EnsureAllAssets();
 
             Scene scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
@@ -32,7 +43,7 @@ namespace SmartCityTraffic.Editor
 
             // 1. RoadNetwork + JunctionPickers + SignalControllers
             GameObject roadNetworkGo = new GameObject("RoadNetwork");
-            RoadGraph roadGraph = CityTopologyBuilder.BuildInto(roadNetworkGo.transform);
+            RoadGraph roadGraph = CityTopologyBuilder.BuildInto(roadNetworkGo.transform, mode);
             AttachJunctionPickers(roadGraph);
             List<SignalController> signalControllers = JunctionPhaseBuilder.BuildAllSignalControllers(roadGraph);
 
@@ -40,7 +51,7 @@ namespace SmartCityTraffic.Editor
             GameObject streetscapeGo = new GameObject("Streetscape");
             ProceduralStreetscapeMeshBuilder.BuildStreetscape(streetscapeGo.transform, roadGraph, assets, MeshesAssetPath);
 
-            // 3. Cantilevered Signal Hardware & Stop-Line Glow Bars (16 signalized approaches)
+            // 3. Cantilevered Signal Hardware & Stop-Line Glow Bars
             GameObject signalHardwareGo = new GameObject("SignalHardware");
             BuildSignalHardware(signalHardwareGo.transform, roadGraph, signalControllers, assets);
 
@@ -52,12 +63,24 @@ namespace SmartCityTraffic.Editor
             SimulationMetricsManager metricsManager = trafficSystemGo.AddComponent<SimulationMetricsManager>();
             TrafficControllerManager controllerManager = trafficSystemGo.AddComponent<TrafficControllerManager>();
             controllerManager.roadGraph = roadGraph;
-            IntersectionNode rbNode = roadGraph.GetIntersection("RB_1");
-            controllerManager.roundaboutRing = rbNode != null ? rbNode.roundaboutRing : null;
+            RoundaboutRing firstRing = null;
+            if (roadGraph.intersections != null)
+            {
+                for (int i = 0; i < roadGraph.intersections.Count; i++)
+                {
+                    if (roadGraph.intersections[i] != null && roadGraph.intersections[i].roundaboutRing != null)
+                    {
+                        firstRing = roadGraph.intersections[i].roundaboutRing;
+                        break;
+                    }
+                }
+            }
+            controllerManager.roundaboutRing = firstRing;
             controllerManager.signalControllers = new List<SignalController>(signalControllers);
             controllerManager.SetControlMode(ControlMode.NetworkedSmart);
             metricsManager.SetActiveControlMode(ControlMode.NetworkedSmart);
 
+            bool isBengaluru = mode == CityTopologyMode.BengaluruCBD;
             TrafficSpawner spawner = trafficSystemGo.AddComponent<TrafficSpawner>();
             spawner.roadGraph = roadGraph;
             spawner.metricsManager = metricsManager;
@@ -65,9 +88,9 @@ namespace SmartCityTraffic.Editor
             spawner.compactCarPrefab = assets.compactCarPrefab;
             spawner.sedanPrefab = assets.sedanPrefab;
             spawner.vanBusPrefab = assets.vanBusPrefab;
-            spawner.spawnRatePerMinute = 50.0f;
+            spawner.spawnRatePerMinute = isBengaluru ? 90.0f : 50.0f;
             spawner.rushHourActive = false;
-            spawner.maxActiveVehicles = 140;
+            spawner.maxActiveVehicles = isBengaluru ? 190 : 120;
             spawner.randomSeed = 42;
 
             // 5. Main Camera & CityCameraController
@@ -75,8 +98,8 @@ namespace SmartCityTraffic.Editor
             camGo.tag = "MainCamera";
             Camera cam = camGo.AddComponent<Camera>();
             cam.fieldOfView = CityCameraController.DefaultPerspectiveFov;
-            cam.nearClipPlane = 0.3f;
-            cam.farClipPlane = 600.0f;
+            cam.nearClipPlane = 0.5f;
+            cam.farClipPlane = isBengaluru ? 6000.0f : 900.0f;
             cam.allowHDR = false;
             cam.clearFlags = CameraClearFlags.Skybox;
             cam.backgroundColor = new Color(0.55f, 0.68f, 0.80f, 1.0f);
@@ -87,12 +110,21 @@ namespace SmartCityTraffic.Editor
             cameraController.roadGraph = roadGraph;
             cameraController.ApplyCameraTransformImmediate();
 
-            // 6. Tactical Map Overlay (builds dynamic overlay meshes cleanly on Start)
+            // 6. Tactical Map Overlay + Geo-Aligned Bengaluru Map Overlay
             GameObject overlayGo = new GameObject("TacticalMapOverlay");
             TacticalMapOverlay tacticalOverlay = overlayGo.AddComponent<TacticalMapOverlay>();
             tacticalOverlay.roadGraph = roadGraph;
             tacticalOverlay.controllerManager = controllerManager;
             tacticalOverlay.cameraController = cameraController;
+
+            BengaluruMapOverlay mapOverlay = null;
+            if (isBengaluru)
+            {
+                GameObject geoMapGo = new GameObject("BengaluruMapOverlay");
+                mapOverlay = geoMapGo.AddComponent<BengaluruMapOverlay>();
+                mapOverlay.activeProvider = MapOverlayProvider.OsmFallback;
+                mapOverlay.overlayOpacity = 0.85f;
+            }
 
             // 7. EventSystem (Legacy Input Manager)
             new GameObject("EventSystem", typeof(EventSystem), typeof(StandaloneInputModule));
@@ -113,6 +145,7 @@ namespace SmartCityTraffic.Editor
             dashboard.metricsManager = metricsManager;
             dashboard.cameraController = cameraController;
             dashboard.tacticalOverlay = tacticalOverlay;
+            dashboard.mapOverlay = mapOverlay;
             dashboard.inspectorPanel = inspectorPanel;
             dashboard.BuildUI(canvas);
 
@@ -240,16 +273,34 @@ namespace SmartCityTraffic.Editor
                     List<LaneSegment> approachLanes = lanesByCorridor[corridorKey];
                     approachLanes.Sort((x, y) => x.laneIndex.CompareTo(y.laneIndex));
 
-                    LaneSegment outerRightLane = approachLanes[approachLanes.Count - 1];
-                    Vector3 endPos = outerRightLane.EndPoint;
-                    Vector3 endTan = outerRightLane.EndTangent;
+                    LaneSegment curbEdgeLane = approachLanes[0];
+                    Vector3 refTan = curbEdgeLane.EndTangent;
+                    refTan.y = 0f;
+                    refTan = refTan.sqrMagnitude > 1e-6f ? refTan.normalized : Vector3.forward;
+                    Vector3 refRight = new Vector3(refTan.z, 0f, -refTan.x);
+
+                    bool lht = graph.isLeftHandTraffic;
+                    float bestLat = Vector3.Dot(curbEdgeLane.EndPoint, refRight);
+                    for (int l = 1; l < approachLanes.Count; l++)
+                    {
+                        float lat = Vector3.Dot(approachLanes[l].EndPoint, refRight);
+                        if ((lht && lat < bestLat) || (!lht && lat > bestLat))
+                        {
+                            bestLat = lat;
+                            curbEdgeLane = approachLanes[l];
+                        }
+                    }
+
+                    Vector3 endPos = curbEdgeLane.EndPoint;
+                    Vector3 endTan = curbEdgeLane.EndTangent;
                     endTan.y = 0f;
                     endTan = endTan.sqrMagnitude > 1e-6f ? endTan.normalized : Vector3.forward;
                     Vector3 right = new Vector3(endTan.z, 0f, -endTan.x);
 
-                    float poleLateralOffset = outerRightLane.laneWidth * 0.5f +
+                    float poleLateralOffset = curbEdgeLane.laneWidth * 0.5f +
                                               ProceduralStreetscapeMeshBuilder.CurbWidth + 0.65f;
-                    Vector3 polePos = endPos - endTan * 1.15f + right * poleLateralOffset;
+                    Vector3 sideDir = lht ? -right : right;
+                    Vector3 polePos = endPos - endTan * 1.15f + sideDir * poleLateralOffset;
                     polePos.y = ProceduralStreetscapeMeshBuilder.SidewalkHeight;
 
                     GameObject gantryGo = PrefabUtility.InstantiatePrefab(assets.signalGantryPrefab, parent) as GameObject;
@@ -262,38 +313,41 @@ namespace SmartCityTraffic.Editor
                     gantryGo.transform.position = polePos;
                     gantryGo.transform.rotation = Quaternion.LookRotation(endTan, Vector3.up);
 
-                    if (approachLanes.Count >= 2)
+                    // Extend cantilever over the lanes (to +X from left curb in LHT, or -X from right curb in RHT)
+                    float armSign = lht ? 1f : -1f;
+                    Transform arm = gantryGo.transform.Find("CantileverArm");
+                    if (arm != null)
                     {
-                        Transform arm = gantryGo.transform.Find("CantileverArm");
-                        if (arm != null)
+                        bool multiLane = approachLanes.Count >= 2;
+                        Transform armBeam = arm.Find("ArmBeam");
+                        if (armBeam != null)
                         {
-                            Transform armBeam = arm.Find("ArmBeam");
-                            if (armBeam != null)
-                            {
-                                Vector3 beamPos = armBeam.localPosition;
-                                beamPos.x = -3.35f;
-                                armBeam.localPosition = beamPos;
+                            Vector3 beamPos = armBeam.localPosition;
+                            beamPos.x = armSign * (multiLane ? 3.35f : 2.4f);
+                            armBeam.localPosition = beamPos;
 
+                            if (multiLane)
+                            {
                                 Vector3 beamScale = armBeam.localScale;
                                 beamScale.x = 6.9f;
                                 armBeam.localScale = beamScale;
                             }
+                        }
 
-                            Transform signalHead = arm.Find("SignalHead");
-                            if (signalHead != null)
-                            {
-                                Vector3 headPos = signalHead.localPosition;
-                                headPos.x = -4.6f;
-                                signalHead.localPosition = headPos;
-                            }
+                        Transform signalHead = arm.Find("SignalHead");
+                        if (signalHead != null)
+                        {
+                            Vector3 headPos = signalHead.localPosition;
+                            headPos.x = armSign * (multiLane ? 4.6f : 3.3f);
+                            signalHead.localPosition = headPos;
+                        }
 
-                            Transform overheadBeacon = arm.Find("OverheadBeacon");
-                            if (overheadBeacon != null)
-                            {
-                                Vector3 beaconPos = overheadBeacon.localPosition;
-                                beaconPos.x = -4.6f;
-                                overheadBeacon.localPosition = beaconPos;
-                            }
+                        Transform overheadBeacon = arm.Find("OverheadBeacon");
+                        if (overheadBeacon != null)
+                        {
+                            Vector3 beaconPos = overheadBeacon.localPosition;
+                            beaconPos.x = armSign * (multiLane ? 4.6f : 3.3f);
+                            overheadBeacon.localPosition = beaconPos;
                         }
                     }
 

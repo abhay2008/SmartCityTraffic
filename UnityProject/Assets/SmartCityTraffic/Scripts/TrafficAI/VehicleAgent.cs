@@ -9,7 +9,7 @@ namespace SmartCityTraffic.TrafficAI
 {
     [DisallowMultipleComponent]
     [NoAutoStaticsCleanup]
-    public class VehicleAgent : MonoBehaviour, IRoutedRoadVehicle
+    public class VehicleAgent : MonoBehaviour, IPriorityRoadVehicle
     {
         // Urban IDM Constants (SPEC 6.4)
         public const float IdmTimeHeadway = 1.1f;
@@ -35,6 +35,9 @@ namespace SmartCityTraffic.TrafficAI
         [SerializeField] private float height = 1.50f;
         [SerializeField] private float maxCruiseSpeed = 15.0f;
         [SerializeField] private float archetypeSpeedMultiplier = 1.0f;
+        [SerializeField] private float pcuWeight = 1.0f;
+        [SerializeField] private bool isEmergencyPriority;
+        [SerializeField] private bool isBusPriority;
 
         [Header("Execution Mode")]
         [SerializeField] private bool drivenExternally;
@@ -72,6 +75,9 @@ namespace SmartCityTraffic.TrafficAI
         public JunctionConnector UpcomingConnector => GetUpcomingConnector();
 
         public VehicleArchetype Archetype => archetype;
+        public float PcuWeight => pcuWeight > 0f ? pcuWeight : 1.0f;
+        public bool IsEmergencyPriority => isEmergencyPriority;
+        public bool IsBusPriority => isBusPriority;
         public JunctionConnector CurrentConnector => currentConnector;
         public float DistanceAlongConnector => distanceAlongConnector;
         public float Acceleration => acceleration;
@@ -110,14 +116,34 @@ namespace SmartCityTraffic.TrafficAI
         public void ConfigureArchetype(VehicleArchetype vehicleArchetype)
         {
             archetype = vehicleArchetype;
+            isEmergencyPriority = false;
+            isBusPriority = false;
+
             switch (vehicleArchetype)
             {
+                case VehicleArchetype.TwoWheeler:
+                    length = 2.0f;
+                    width = 0.80f;
+                    height = 1.15f;
+                    maxCruiseSpeed = 15.5f;
+                    archetypeSpeedMultiplier = 1.06f;
+                    pcuWeight = 0.50f;
+                    break;
+                case VehicleArchetype.AutoRickshaw:
+                    length = 2.7f;
+                    width = 1.35f;
+                    height = 1.70f;
+                    maxCruiseSpeed = 12.0f;
+                    archetypeSpeedMultiplier = 0.86f;
+                    pcuWeight = 0.75f;
+                    break;
                 case VehicleArchetype.CompactCar:
                     length = 3.8f;
                     width = 1.75f;
                     height = 1.45f;
                     maxCruiseSpeed = 15.0f;
                     archetypeSpeedMultiplier = 1.02f;
+                    pcuWeight = 1.00f;
                     break;
                 case VehicleArchetype.VanBus:
                     length = 6.2f;
@@ -125,6 +151,26 @@ namespace SmartCityTraffic.TrafficAI
                     height = 2.45f;
                     maxCruiseSpeed = 12.5f;
                     archetypeSpeedMultiplier = 0.88f;
+                    pcuWeight = 2.50f;
+                    isBusPriority = true;
+                    break;
+                case VehicleArchetype.BmtcBus:
+                    length = 9.0f;
+                    width = 2.45f;
+                    height = 3.00f;
+                    maxCruiseSpeed = 11.8f;
+                    archetypeSpeedMultiplier = 0.84f;
+                    pcuWeight = 2.50f;
+                    isBusPriority = true;
+                    break;
+                case VehicleArchetype.Ambulance:
+                    length = 5.6f;
+                    width = 2.05f;
+                    height = 2.45f;
+                    maxCruiseSpeed = 17.5f;
+                    archetypeSpeedMultiplier = 1.22f;
+                    pcuWeight = 1.25f;
+                    isEmergencyPriority = true;
                     break;
                 default: // Sedan
                     length = 4.5f;
@@ -132,6 +178,7 @@ namespace SmartCityTraffic.TrafficAI
                     height = 1.50f;
                     maxCruiseSpeed = 14.5f;
                     archetypeSpeedMultiplier = 1.00f;
+                    pcuWeight = 1.00f;
                     break;
             }
         }
@@ -160,10 +207,7 @@ namespace SmartCityTraffic.TrafficAI
             if (_visuals != null)
             {
                 _visuals.EnsureInitialized();
-                if (paintIndex >= 0)
-                {
-                    _visuals.ApplyPaintColor(paintIndex);
-                }
+                _visuals.ConfigureArchetypeStyle(vehicleArchetype, paintIndex);
             }
 
             if (!AllActiveAgents.Contains(this))
@@ -281,6 +325,10 @@ namespace SmartCityTraffic.TrafficAI
             if (speed <= 1.5f)
             {
                 waitSeconds += dt;
+                if (_metricsManager != null)
+                {
+                    _metricsManager.RecordDelayPcuSeconds(PcuWeight * dt);
+                }
             }
 
             AdvanceAlongRoute(speed * dt);
@@ -331,7 +379,10 @@ namespace SmartCityTraffic.TrafficAI
                 baseLimit = 13.9f;
             }
 
-            return Mathf.Max(2.0f, Mathf.Min(maxCruiseSpeed, baseLimit * archetypeSpeedMultiplier));
+            float scenarioScale = (_metricsManager != null && _metricsManager.ActiveScenario == SimulationScenario.RainSlowdown && !isEmergencyPriority)
+                ? 0.65f
+                : 1.0f;
+            return Mathf.Max(2.0f, Mathf.Min(maxCruiseSpeed, baseLimit * archetypeSpeedMultiplier) * scenarioScale);
         }
 
         private void EvaluateObstacles(
@@ -481,15 +532,25 @@ namespace SmartCityTraffic.TrafficAI
                     ConsiderObstacle(Mathf.Max(0.02f, sStop), 0f, ref minGap, ref leaderSpeed);
                 }
 
-                // Junction Box Spillback Check: do not enter if downstream lane occupancy >= 90%
-                // or entry gap < Length + 1.5 m with a slow/stopped rear-most vehicle (<= 3.5 m/s).
+                // Road Incident Check & Junction Box Spillback Check: do not enter blocked or full downstream link
                 if (sStop >= -0.35f && nextLane != null)
                 {
-                    float entryGap = GetLaneEntryGap(nextLane, out float rearSpeed);
-                    if (nextLane.GetOccupancy() >= SpillbackOccupancyThreshold ||
-                        (entryGap < length + SpillbackMinGapMargin && rearSpeed <= 3.5f))
+                    if (nextLane.isBlockedByIncident)
                     {
                         ConsiderObstacle(Mathf.Max(0.02f, sStop), 0f, ref minGap, ref leaderSpeed);
+                    }
+                    else
+                    {
+                        float entryGap = GetLaneEntryGap(nextLane, out float rearSpeed);
+                        if (nextLane.GetOccupancy() >= SpillbackOccupancyThreshold ||
+                            (entryGap < length + SpillbackMinGapMargin && rearSpeed <= 3.5f))
+                        {
+                            ConsiderObstacle(Mathf.Max(0.02f, sStop), 0f, ref minGap, ref leaderSpeed);
+                            if (_metricsManager != null && sStop <= 6.0f && speed <= 1.0f)
+                            {
+                                _metricsManager.ReportSpillbackHold(this);
+                            }
+                        }
                     }
                 }
             }

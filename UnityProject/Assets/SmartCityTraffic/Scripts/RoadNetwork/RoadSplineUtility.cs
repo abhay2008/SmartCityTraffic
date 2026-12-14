@@ -358,5 +358,85 @@ namespace SmartCityTraffic.RoadNetwork
 
             return pts;
         }
+
+        /// <summary>
+        /// Samples a clockwise circulating roundabout arc (Indian Left-Hand Traffic).
+        /// </summary>
+        public static Vector3[] SampleCircularArcCW(
+            Vector3 center,
+            float radius,
+            float startAngleRad,
+            float endAngleRad,
+            int outputSamples = 24)
+        {
+            float end = endAngleRad;
+            while (end >= startAngleRad)
+            {
+                end -= Mathf.PI * 2f;
+            }
+
+            int n = Mathf.Max(4, outputSamples);
+            Vector3[] pts = new Vector3[n];
+            for (int i = 0; i < n; i++)
+            {
+                float frac = (float)i / (n - 1);
+                float angle = Mathf.Lerp(startAngleRad, end, frac);
+                pts[i] = new Vector3(
+                    center.x + radius * Mathf.Cos(angle),
+                    center.y,
+                    center.z + radius * Mathf.Sin(angle)
+                );
+            }
+
+            return pts;
+        }
+
+        /// <summary>
+        /// Samples a polyline directly (preserving sharp urban corners without Catmull-Rom overshoot),
+        /// trimming junction clearance at both ends and shifting laterally (positive = right, negative = left).
+        /// </summary>
+        public static Vector3[] SampleTrimmedPolylineOffset(
+            IReadOnlyList<Vector3> polylinePoints,
+            float trimStartMeters,
+            float trimEndMeters,
+            float lateralOffsetRightMeters,
+            bool reverseDirection,
+            int outputSamples = 16)
+        {
+            if (polylinePoints == null || polylinePoints.Count < 2)
+            {
+                return new[] { Vector3.zero, Vector3.forward };
+            }
+
+            int rawCount = polylinePoints.Count;
+            Vector3[] rawPts = new Vector3[rawCount];
+            float[] rawLens = new float[rawCount];
+            Vector3[] rawTans = new Vector3[rawCount];
+            for (int i = 0; i < rawCount; i++)
+            {
+                rawPts[i] = polylinePoints[i];
+            }
+            BuildArcLengthTableFromPolyline(rawPts, rawLens, rawTans);
+
+            float rawTotal = rawLens[rawCount - 1];
+            float minS = Mathf.Clamp(trimStartMeters, 0f, Mathf.Max(0f, rawTotal - 1.0f));
+            float maxS = Mathf.Clamp(rawTotal - trimEndMeters, minS + 0.5f, rawTotal);
+
+            int n = Mathf.Max(2, outputSamples);
+            Vector3[] result = new Vector3[n];
+            for (int i = 0; i < n; i++)
+            {
+                float frac = (float)i / (n - 1);
+                float s = reverseDirection ? Mathf.Lerp(maxS, minS, frac) : Mathf.Lerp(minS, maxS, frac);
+                SampleAtDistance(rawPts, rawLens, s, out Vector3 pos, out Vector3 fwdTan, rawTans);
+                Vector3 travelTan = reverseDirection ? -fwdTan : fwdTan;
+                travelTan.y = 0f;
+                travelTan = travelTan.sqrMagnitude > 1e-8f ? travelTan.normalized : Vector3.forward;
+                Vector3 right = Vector3.Cross(Vector3.up, travelTan).normalized;
+                result[i] = pos + right * lateralOffsetRightMeters;
+            }
+
+            return result;
+        }
     }
 }

@@ -26,3 +26,8 @@ UnityProject/Recordings/
 # OS files
 .DS_Store
 Thumbs.db
+
+# Local API keys & map tile cache (kept on EVM SSD only)
+config.json
+TileCache/
+BengaluruSmartTraffic_UnityPackage.zip
