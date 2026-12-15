@@ -998,7 +998,6 @@ MonoBehaviour:
   - {fileID: 1562971500851362444}
   - {fileID: 5026766056576107733}
   paintColorIndex: -1
-  isEmergencyVehicle: 0
 --- !u!114 &3612591065802281956
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1018,9 +1017,6 @@ MonoBehaviour:
   height: 2.45
   maxCruiseSpeed: 12.5
   archetypeSpeedMultiplier: 0.88
-  pcuWeight: 2.5
-  isEmergencyPriority: 0
-  isBusPriority: 1
   drivenExternally: 0
   currentLane: {fileID: 0}
   currentConnector: {fileID: 0}

@@ -456,25 +456,16 @@ namespace SmartCityTraffic.CameraSystem
                 }
 
                 float length = refLane.TotalLength;
-                bool isBengaluru = roadGraph.topologyMode == CityTopologyMode.BengaluruCBD;
-                if (isBengaluru && length < 18.0f)
-                {
-                    continue;
-                }
-
-                int chevronCount = isBengaluru
-                    ? Mathf.Clamp(Mathf.FloorToInt(length / 45.0f), 1, 4)
-                    : Mathf.Clamp(Mathf.FloorToInt(length / 18.0f), 2, 7);
+                int chevronCount = Mathf.Clamp(Mathf.FloorToInt(length / 18.0f), 2, 7);
                 float lateralOffsetToCenter = 0f;
                 if (corridor.forwardLanes.Count == 2)
                 {
                     lateralOffsetToCenter = corridor.laneWidth * 0.5f;
                 }
 
-                float scaleMult = isBengaluru ? 1.8f : 1.0f;
                 Vector3 baseScale = corridor.forwardLanes.Count >= 2
-                    ? new Vector3(2.6f * scaleMult, 1.0f, 2.8f * scaleMult)
-                    : new Vector3(2.1f * scaleMult, 1.0f, 2.4f * scaleMult);
+                    ? new Vector3(2.6f, 1.0f, 2.8f)
+                    : new Vector3(2.1f, 1.0f, 2.4f);
 
                 for (int idx = 0; idx < chevronCount; idx++)
                 {
@@ -606,11 +597,7 @@ namespace SmartCityTraffic.CameraSystem
                 int queueCount = entry.lane.GetQueueCount();
 
                 Color targetColor;
-                if (entry.lane.isBlockedByIncident)
-                {
-                    targetColor = new Color(1.0f, 0.08f, 0.08f, 0.92f);
-                }
-                else if (occ >= 0.55f || queueCount >= 4)
+                if (occ >= 0.55f || queueCount >= 4)
                 {
                     targetColor = QueueHighColor;
                 }

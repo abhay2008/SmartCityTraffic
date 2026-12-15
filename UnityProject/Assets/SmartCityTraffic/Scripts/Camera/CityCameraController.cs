@@ -11,19 +11,15 @@ namespace SmartCityTraffic.CameraSystem
     {
         public const float DefaultPerspectiveFov = 48.0f;
         public const float DefaultMapOrthoSize = 144.0f;
-        public const float BengaluruMapOrthoSize = 1320.0f;
         public const float MinMapOrthoSize = 25.0f;
-        public const float MaxMapOrthoSize = 1950.0f;
+        public const float MaxMapOrthoSize = 190.0f;
         public static readonly Vector3 DefaultMapPosition = new Vector3(6.5f, 140.0f, 10.0f);
-        public static readonly Vector3 BengaluruMapPosition = new Vector3(50.0f, 900.0f, -260.0f);
         public static readonly Vector3 DefaultMapEuler = new Vector3(90.0f, 0.0f, 0.0f);
 
         public static readonly Vector3 DefaultOverviewPivot = new Vector3(0.0f, 0.0f, 4.0f);
-        public static readonly Vector3 BengaluruOverviewPivot = new Vector3(0.0f, 0.0f, -150.0f);
         public const float DefaultOverviewYaw = 0.0f;
         public const float DefaultOverviewPitch = 46.0f;
         public const float DefaultOverviewDistance = 148.0f;
-        public const float BengaluruOverviewDistance = 960.0f;
         public const float DefaultJunctionFocusDistance = 52.0f;
         public const float DefaultJunctionFocusPitch = 44.0f;
 
@@ -33,28 +29,27 @@ namespace SmartCityTraffic.CameraSystem
 
         [Header("3D Perspective Settings")]
         public float minDistance = 16.0f;
-        public float maxDistance = 1800.0f;
+        public float maxDistance = 240.0f;
         public float minPitch = 16.0f;
         public float maxPitch = 82.0f;
         public float orbitSensitivity = 0.28f;
         public float panSensitivity3D = 0.12f;
         public float keyboardPanSpeed3D = 68.0f;
-        public float zoomSensitivity3D = 24.0f;
+        public float zoomSensitivity3D = 12.0f;
         public float followDistance = 28.0f;
         public float followPitch = 28.0f;
 
         [Header("2D Orthographic Map Settings")]
         public float keyboardPanSpeed2D = 90.0f;
-        public float zoomSensitivity2D = 28.0f;
-        public Vector2 mapPanMinXZ = new Vector2(-2200.0f, -2200.0f);
-        public Vector2 mapPanMaxXZ = new Vector2(2200.0f, 2200.0f);
+        public float zoomSensitivity2D = 10.0f;
+        public Vector2 mapPanMinXZ = new Vector2(-180.0f, -120.0f);
+        public Vector2 mapPanMaxXZ = new Vector2(180.0f, 130.0f);
 
         [Header("Smoothing")]
         public float smoothSpeed = 14.0f;
 
         [Header("Runtime State (Read-Only)")]
         [SerializeField] private bool is2DMapMode;
-        [SerializeField] private bool incidentClickMode;
         [SerializeField] private string selectedJunctionId = string.Empty;
         [SerializeField] private VehicleAgent followedVehicle;
 
@@ -80,7 +75,6 @@ namespace SmartCityTraffic.CameraSystem
         private readonly RaycastHit[] _raycastHits = new RaycastHit[32];
 
         public bool Is2DMapMode => is2DMapMode;
-        public bool IncidentClickMode => incidentClickMode;
         public string SelectedJunctionId => selectedJunctionId;
         public VehicleAgent FollowedVehicle => followedVehicle;
         public Vector3 Pivot3D => _pivot3D;
@@ -90,18 +84,6 @@ namespace SmartCityTraffic.CameraSystem
         public event Action<bool> OnViewModeChanged;
         public event Action<string> OnJunctionSelected;
         public event Action<VehicleAgent> OnVehicleFollowChanged;
-        public event Action<LaneSegment> OnLaneIncidentToggled;
-
-        private bool IsBengaluruMode => roadGraph != null && roadGraph.topologyMode == CityTopologyMode.BengaluruCBD;
-        public float EffectiveDefaultMapOrthoSize => IsBengaluruMode ? BengaluruMapOrthoSize : DefaultMapOrthoSize;
-        private Vector3 EffectiveDefaultMapPos => IsBengaluruMode ? BengaluruMapPosition : DefaultMapPosition;
-        private Vector3 EffectiveOverviewPivot => IsBengaluruMode ? BengaluruOverviewPivot : DefaultOverviewPivot;
-        private float EffectiveOverviewDist => IsBengaluruMode ? BengaluruOverviewDistance : DefaultOverviewDistance;
-
-        public void SetIncidentClickMode(bool enabled)
-        {
-            incidentClickMode = enabled;
-        }
 
         private void Awake()
         {
@@ -205,18 +187,18 @@ namespace SmartCityTraffic.CameraSystem
 
             if (!_initialized)
             {
-                _pivot3D = EffectiveOverviewPivot;
-                _targetPivot3D = EffectiveOverviewPivot;
+                _pivot3D = DefaultOverviewPivot;
+                _targetPivot3D = DefaultOverviewPivot;
                 _yaw3D = DefaultOverviewYaw;
                 _targetYaw3D = DefaultOverviewYaw;
                 _pitch3D = DefaultOverviewPitch;
                 _targetPitch3D = DefaultOverviewPitch;
-                _distance3D = EffectiveOverviewDist;
-                _targetDistance3D = EffectiveOverviewDist;
-                _mapPosition = EffectiveDefaultMapPos;
-                _targetMapPosition = EffectiveDefaultMapPos;
-                _mapOrthoSize = EffectiveDefaultMapOrthoSize;
-                _targetMapOrthoSize = EffectiveDefaultMapOrthoSize;
+                _distance3D = DefaultOverviewDistance;
+                _targetDistance3D = DefaultOverviewDistance;
+                _mapPosition = DefaultMapPosition;
+                _targetMapPosition = DefaultMapPosition;
+                _mapOrthoSize = DefaultMapOrthoSize;
+                _targetMapOrthoSize = DefaultMapOrthoSize;
                 _initialized = true;
             }
         }
@@ -239,10 +221,10 @@ namespace SmartCityTraffic.CameraSystem
             if (map2D)
             {
                 ClearVehicleFollow();
-                _mapPosition = EffectiveDefaultMapPos;
-                _targetMapPosition = EffectiveDefaultMapPos;
-                _mapOrthoSize = EffectiveDefaultMapOrthoSize;
-                _targetMapOrthoSize = EffectiveDefaultMapOrthoSize;
+                _mapPosition = DefaultMapPosition;
+                _targetMapPosition = DefaultMapPosition;
+                _mapOrthoSize = DefaultMapOrthoSize;
+                _targetMapOrthoSize = DefaultMapOrthoSize;
             }
 
             ApplyCameraTransformImmediate();
@@ -257,17 +239,17 @@ namespace SmartCityTraffic.CameraSystem
 
             if (is2DMapMode)
             {
-                _targetMapPosition = EffectiveDefaultMapPos;
-                _targetMapOrthoSize = EffectiveDefaultMapOrthoSize;
+                _targetMapPosition = DefaultMapPosition;
+                _targetMapOrthoSize = DefaultMapOrthoSize;
                 _mapPosition = _targetMapPosition;
                 _mapOrthoSize = _targetMapOrthoSize;
             }
             else
             {
-                _targetPivot3D = EffectiveOverviewPivot;
+                _targetPivot3D = DefaultOverviewPivot;
                 _targetYaw3D = DefaultOverviewYaw;
                 _targetPitch3D = DefaultOverviewPitch;
-                _targetDistance3D = EffectiveOverviewDist;
+                _targetDistance3D = DefaultOverviewDistance;
             }
 
             ApplyCameraTransformImmediate();
@@ -372,7 +354,7 @@ namespace SmartCityTraffic.CameraSystem
                 targetCamera.orthographic = true;
                 targetCamera.orthographicSize = _mapOrthoSize;
                 targetCamera.nearClipPlane = 0.3f;
-                targetCamera.farClipPlane = 2400.0f;
+                targetCamera.farClipPlane = 400.0f;
                 targetCamera.transform.SetPositionAndRotation(_mapPosition, Quaternion.Euler(DefaultMapEuler));
             }
             else
@@ -380,7 +362,7 @@ namespace SmartCityTraffic.CameraSystem
                 targetCamera.orthographic = false;
                 targetCamera.fieldOfView = DefaultPerspectiveFov;
                 targetCamera.nearClipPlane = 0.3f;
-                targetCamera.farClipPlane = 3200.0f;
+                targetCamera.farClipPlane = 600.0f;
                 Quaternion rot = Quaternion.Euler(_pitch3D, _yaw3D, 0f);
                 Vector3 camPos = _pivot3D - (rot * Vector3.forward) * _distance3D;
                 camPos.y = Mathf.Max(2.5f, camPos.y);
@@ -403,17 +385,6 @@ namespace SmartCityTraffic.CameraSystem
                 {
                     center = node.centerPosition;
                     return true;
-                }
-
-                for (int i = 0; i < roadGraph.intersections.Count; i++)
-                {
-                    IntersectionNode n = roadGraph.intersections[i];
-                    if (n != null && !string.IsNullOrEmpty(n.displayName) &&
-                        string.Equals(n.displayName, nodeId, StringComparison.OrdinalIgnoreCase))
-                    {
-                        center = n.centerPosition;
-                        return true;
-                    }
                 }
             }
 
@@ -586,37 +557,7 @@ namespace SmartCityTraffic.CameraSystem
             }
 
             Ray ray = targetCamera.ScreenPointToRay(Input.mousePosition);
-            if (incidentClickMode && roadGraph != null && roadGraph.lanes != null)
-            {
-                Plane groundPlane = new Plane(Vector3.up, Vector3.zero);
-                if (groundPlane.Raycast(ray, out float enter))
-                {
-                    Vector3 clickWorld = ray.GetPoint(enter);
-                    LaneSegment nearest = null;
-                    float bestDistSqr = 36f * 36f;
-                    for (int i = 0; i < roadGraph.lanes.Count; i++)
-                    {
-                        LaneSegment l = roadGraph.lanes[i];
-                        if (l == null || l.isRoundaboutArc) continue;
-                        Vector3 mid = l.SamplePosition(l.TotalLength * 0.5f);
-                        float dSqr = (mid - clickWorld).sqrMagnitude;
-                        if (dSqr < bestDistSqr)
-                        {
-                            bestDistSqr = dSqr;
-                            nearest = l;
-                        }
-                    }
-
-                    if (nearest != null)
-                    {
-                        nearest.isBlockedByIncident = !nearest.isBlockedByIncident;
-                        OnLaneIncidentToggled?.Invoke(nearest);
-                        return;
-                    }
-                }
-            }
-
-            int hitCount = Physics.RaycastNonAlloc(ray, _raycastHits, 3200.0f);
+            int hitCount = Physics.RaycastNonAlloc(ray, _raycastHits, 500.0f);
             if (hitCount <= 0)
             {
                 return;
@@ -722,14 +663,11 @@ namespace SmartCityTraffic.CameraSystem
             return pos;
         }
 
-        private Vector3 Clamp3DPivot(Vector3 pivot)
+        private static Vector3 Clamp3DPivot(Vector3 pivot)
         {
-            float limX = IsBengaluruMode ? 2200f : 165f;
-            float limZMin = IsBengaluruMode ? -2200f : -105f;
-            float limZMax = IsBengaluruMode ? 1400f : 115f;
-            pivot.x = Mathf.Clamp(pivot.x, -limX, limX);
+            pivot.x = Mathf.Clamp(pivot.x, -165f, 165f);
             pivot.y = Mathf.Clamp(pivot.y, 0f, 15f);
-            pivot.z = Mathf.Clamp(pivot.z, limZMin, limZMax);
+            pivot.z = Mathf.Clamp(pivot.z, -105f, 115f);
             return pivot;
         }
     }

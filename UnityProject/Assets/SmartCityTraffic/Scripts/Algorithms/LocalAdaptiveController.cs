@@ -15,8 +15,6 @@ namespace SmartCityTraffic.Algorithms
         public const float AntiStarvationCoeff = 0.35f;
         public const float AntiStarvationRate = 0.08f;
         public const float AntiStarvationMaxWaitCap = 45.0f;
-        public const float BusPriorityBonus = 2.2f;
-        public const float EvpMinSafetyGreenSeconds = 4.0f;
 
         public const float GapOutThresholdSeconds = 2.2f;
         public const float MinCompetingScoreForGapOut = 0.25f;
@@ -29,7 +27,6 @@ namespace SmartCityTraffic.Algorithms
         private bool[] _hasVehiclesBuffer = Array.Empty<bool>();
         private bool[] _hasUnblockedServableBuffer = Array.Empty<bool>();
         private bool[] _usedLegacyBuffer = Array.Empty<bool>();
-        private bool[] _hasEmergencyBuffer = Array.Empty<bool>();
         private float[] _unservedSeconds = Array.Empty<float>();
         private float[] _phaseIdleSeconds = Array.Empty<float>();
         private int _lastActivePhaseIndex = -1;
@@ -50,7 +47,6 @@ namespace SmartCityTraffic.Algorithms
             return ComputePhaseScoreInternal(
                 controller,
                 phaseIndex,
-                out _,
                 out _,
                 out _,
                 out _,
@@ -101,8 +97,7 @@ namespace SmartCityTraffic.Algorithms
                     out bool phaseHasUnblockedServable,
                     out bool phaseAnyServableInStopZone,
                     out bool phaseAnyLegacyMode,
-                    out bool phaseAllLanesEmpty,
-                    out bool phaseHasEmergency);
+                    out bool phaseAllLanesEmpty);
 
                 _scoreBuffer[p] = score;
                 _maxWaitBuffer[p] = phaseMaxWait;
@@ -110,7 +105,6 @@ namespace SmartCityTraffic.Algorithms
                 _hasVehiclesBuffer[p] = phaseHasVehicles;
                 _hasUnblockedServableBuffer[p] = phaseHasUnblockedServable;
                 _usedLegacyBuffer[p] = phaseAnyLegacyMode;
-                _hasEmergencyBuffer[p] = phaseHasEmergency;
 
                 if (p == activeIdx)
                 {
@@ -171,7 +165,6 @@ namespace SmartCityTraffic.Algorithms
             float mostStarvedWait = 0f;
             int longestUnservedIdx = -1;
             float longestUnservedWait = 0f;
-            int emergencyTargetIdx = -1;
 
             for (int offset = 1; offset < phaseCount; offset++)
             {
@@ -180,11 +173,6 @@ namespace SmartCityTraffic.Algorithms
                 if (!candidateHasDemand || !_hasUnblockedServableBuffer[candidateIdx])
                 {
                     continue;
-                }
-
-                if (_hasEmergencyBuffer[candidateIdx] && emergencyTargetIdx < 0)
-                {
-                    emergencyTargetIdx = candidateIdx;
                 }
 
                 float candidateScore = _scoreBuffer[candidateIdx];
@@ -232,11 +220,8 @@ namespace SmartCityTraffic.Algorithms
             float maxGreen = Mathf.Max(minGreen, currentPhase.maxGreen);
             if (anyOtherHasQueue)
             {
-                float baseCap = currentPhase.fixedGreenDuration <= 11.0f ? 10.5f : 15.0f;
-                float upperCap = currentPhase.fixedGreenDuration <= 11.0f ? 15.0f : 24.0f;
-                float ratio = _scoreBuffer[activeIdx] / Mathf.Max(1.0f, bestOtherScore > 0f ? bestOtherScore : 1.0f);
-                float dynamicCap = Mathf.Lerp(baseCap, upperCap, Mathf.Clamp01((ratio - 1.0f) / 2.0f));
-                maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, dynamicCap));
+                float cap = currentPhase.fixedGreenDuration <= 11.0f ? 9.5f : 15.0f;
+                maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, cap));
             }
 
             float elapsed = controller.PhaseElapsed;
@@ -252,13 +237,6 @@ namespace SmartCityTraffic.Algorithms
             {
                 remainingOrTarget = Mathf.Max(0f, maxGreen - elapsed);
                 reason = "Single-phase adaptive hold";
-            }
-            else if (emergencyTargetIdx >= 0 && !_hasEmergencyBuffer[activeIdx] && elapsed >= EvpMinSafetyGreenSeconds)
-            {
-                shouldSwitch = true;
-                nextPhaseIndex = emergencyTargetIdx;
-                remainingOrTarget = 0f;
-                reason = $"EVP Ambulance Preemption -> P{emergencyTargetIdx}";
             }
             else if (elapsed < minGreen - 1e-5f)
             {
@@ -371,15 +349,45 @@ namespace SmartCityTraffic.Algorithms
         {
             _lastActivePhaseIndex = -1;
 
-            if (_scoreBuffer.Length > 0) Array.Clear(_scoreBuffer, 0, _scoreBuffer.Length);
-            if (_maxWaitBuffer.Length > 0) Array.Clear(_maxWaitBuffer, 0, _maxWaitBuffer.Length);
-            if (_queueBuffer.Length > 0) Array.Clear(_queueBuffer, 0, _queueBuffer.Length);
-            if (_hasVehiclesBuffer.Length > 0) Array.Clear(_hasVehiclesBuffer, 0, _hasVehiclesBuffer.Length);
-            if (_hasUnblockedServableBuffer.Length > 0) Array.Clear(_hasUnblockedServableBuffer, 0, _hasUnblockedServableBuffer.Length);
-            if (_usedLegacyBuffer.Length > 0) Array.Clear(_usedLegacyBuffer, 0, _usedLegacyBuffer.Length);
-            if (_hasEmergencyBuffer.Length > 0) Array.Clear(_hasEmergencyBuffer, 0, _hasEmergencyBuffer.Length);
-            if (_unservedSeconds.Length > 0) Array.Clear(_unservedSeconds, 0, _unservedSeconds.Length);
-            if (_phaseIdleSeconds.Length > 0) Array.Clear(_phaseIdleSeconds, 0, _phaseIdleSeconds.Length);
+            if (_scoreBuffer.Length > 0)
+            {
+                Array.Clear(_scoreBuffer, 0, _scoreBuffer.Length);
+            }
+
+            if (_maxWaitBuffer.Length > 0)
+            {
+                Array.Clear(_maxWaitBuffer, 0, _maxWaitBuffer.Length);
+            }
+
+            if (_queueBuffer.Length > 0)
+            {
+                Array.Clear(_queueBuffer, 0, _queueBuffer.Length);
+            }
+
+            if (_hasVehiclesBuffer.Length > 0)
+            {
+                Array.Clear(_hasVehiclesBuffer, 0, _hasVehiclesBuffer.Length);
+            }
+
+            if (_hasUnblockedServableBuffer.Length > 0)
+            {
+                Array.Clear(_hasUnblockedServableBuffer, 0, _hasUnblockedServableBuffer.Length);
+            }
+
+            if (_usedLegacyBuffer.Length > 0)
+            {
+                Array.Clear(_usedLegacyBuffer, 0, _usedLegacyBuffer.Length);
+            }
+
+            if (_unservedSeconds.Length > 0)
+            {
+                Array.Clear(_unservedSeconds, 0, _unservedSeconds.Length);
+            }
+
+            if (_phaseIdleSeconds.Length > 0)
+            {
+                Array.Clear(_phaseIdleSeconds, 0, _phaseIdleSeconds.Length);
+            }
         }
 
         private float ComputePhaseScoreInternal(
@@ -392,8 +400,7 @@ namespace SmartCityTraffic.Algorithms
             out bool hasUnblockedServable,
             out bool anyServableInStopZone,
             out bool anyLegacyMode,
-            out bool allLanesEmpty,
-            out bool hasEmergencyVehicle)
+            out bool allLanesEmpty)
         {
             totalQueue = 0;
             minTimeSinceDetection = 999f;
@@ -403,7 +410,6 @@ namespace SmartCityTraffic.Algorithms
             anyServableInStopZone = false;
             anyLegacyMode = false;
             allLanesEmpty = true;
-            hasEmergencyVehicle = false;
 
             if (controller == null || controller.phases == null ||
                 phaseIndex < 0 || phaseIndex >= controller.phases.Count)
@@ -425,20 +431,36 @@ namespace SmartCityTraffic.Algorithms
                 LaneSegment lane = _laneScratch[i];
                 LaneMovementDemand demand = MovementDemandHelper.AnalyzeLaneForPhase(controller, phase, lane);
 
-                if (demand.usedLegacyTelemetry) anyLegacyMode = true;
-                if (!demand.isLaneEmpty) allLanesEmpty = false;
-                if (demand.hasVehiclesForPhase) hasVehicles = true;
-                if (demand.hasUnblockedServableDemand) hasUnblockedServable = true;
-                if (demand.hasServableInStopZone) anyServableInStopZone = true;
-                if (demand.hasEmergencyVehicle) hasEmergencyVehicle = true;
+                if (demand.usedLegacyTelemetry)
+                {
+                    anyLegacyMode = true;
+                }
+
+                if (!demand.isLaneEmpty)
+                {
+                    allLanesEmpty = false;
+                }
+
+                if (demand.hasVehiclesForPhase)
+                {
+                    hasVehicles = true;
+                }
+
+                if (demand.hasUnblockedServableDemand)
+                {
+                    hasUnblockedServable = true;
+                }
+
+                if (demand.hasServableInStopZone)
+                {
+                    anyServableInStopZone = true;
+                }
 
                 totalQueue += demand.servableQueue;
-                float busBonus = demand.hasBusPriority ? BusPriorityBonus : 0f;
-                demandSum += QueueWeight * demand.servableQueuePcu +
+                demandSum += QueueWeight * demand.servableQueue +
                     OccupancyWeight * demand.servableOccupancy +
                     ArrivalRateWeight * demand.scaledArrivalRate +
-                    demand.blockerClearanceBoost +
-                    busBonus;
+                    demand.blockerClearanceBoost;
 
                 if (demand.maxWaitSeconds > maxWaitSeconds)
                 {
@@ -566,7 +588,6 @@ namespace SmartCityTraffic.Algorithms
                 _hasVehiclesBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _hasUnblockedServableBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _usedLegacyBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
-                _hasEmergencyBuffer = count > 0 ? new bool[count] : Array.Empty<bool>();
                 _unservedSeconds = count > 0 ? new float[count] : Array.Empty<float>();
                 _phaseIdleSeconds = count > 0 ? new float[count] : Array.Empty<float>();
                 _lastActivePhaseIndex = -1;

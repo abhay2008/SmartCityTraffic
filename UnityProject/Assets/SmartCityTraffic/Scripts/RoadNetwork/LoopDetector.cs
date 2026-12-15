@@ -92,18 +92,13 @@ namespace SmartCityTraffic.RoadNetwork
             IReadOnlyList<IRoadVehicle> vehicles = laneSegment.Vehicles;
             int totalCount = vehicles.Count;
             int queueCount = 0;
-            float queuePcu = 0f;
-            float totalPcu = 0f;
             float stopOccupiedMeters = 0f;
             float maxWait = 0f;
             float cumulativeWait = 0f;
             bool anyInStopZone = false;
             int newUpstreamArrivals = 0;
             int platoonCount = 0;
-            float platoonPcu = 0f;
             float minPlatoonEta = 999f;
-            bool hasEmergency = false;
-            bool hasBus = false;
 
             _currUpstreamVehicleIds.Clear();
 
@@ -113,17 +108,6 @@ namespace SmartCityTraffic.RoadNetwork
                 if (v == null)
                 {
                     continue;
-                }
-
-                float pcu = RoadVehicleExtensions.GetPcuWeight(v);
-                totalPcu += pcu;
-                if (RoadVehicleExtensions.IsEmergency(v))
-                {
-                    hasEmergency = true;
-                }
-                if (RoadVehicleExtensions.IsBus(v))
-                {
-                    hasBus = true;
                 }
 
                 float dist = v.DistanceAlongLane;
@@ -136,7 +120,6 @@ namespace SmartCityTraffic.RoadNetwork
                     if (v.Speed <= queuedSpeedThreshold || v.IsStopped)
                     {
                         queueCount++;
-                        queuePcu += pcu;
                         maxWait = Mathf.Max(maxWait, v.WaitSeconds);
                         cumulativeWait += v.WaitSeconds;
                     }
@@ -155,7 +138,6 @@ namespace SmartCityTraffic.RoadNetwork
                 if (dist < length - 8.0f && v.Speed > 1.0f)
                 {
                     platoonCount++;
-                    platoonPcu += pcu;
                     float eta = (length - dist) / Mathf.Max(v.Speed, 2.0f);
                     if (eta < minPlatoonEta)
                     {
@@ -189,18 +171,13 @@ namespace SmartCityTraffic.RoadNetwork
                 laneId = laneSegment.laneId,
                 queueCount = queueCount,
                 totalVehicleCount = totalCount,
-                queuePcu = queuePcu,
-                totalPcu = totalPcu,
                 occupancy = Mathf.Clamp01(stopOccupiedMeters / stopZoneLen),
                 arrivalRateVehPerSec = _emaArrivalRate,
                 timeSinceLastDetection = _timeSinceLastDetection,
                 maxWaitSeconds = maxWait,
                 cumulativeWaitSeconds = cumulativeWait,
                 platoonCount = platoonCount,
-                platoonPcu = platoonPcu,
-                platoonEtaSeconds = platoonCount > 0 ? minPlatoonEta : 999f,
-                hasEmergencyVehicle = hasEmergency,
-                hasBusPriority = hasBus
+                platoonEtaSeconds = platoonCount > 0 ? minPlatoonEta : 999f
             };
         }
     }

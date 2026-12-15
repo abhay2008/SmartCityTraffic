@@ -32,8 +32,6 @@ namespace SmartCityTraffic.Algorithms
         private readonly Dictionary<string, List<NeighborMessage>> _outgoingByNode =
             new Dictionary<string, List<NeighborMessage>>(StringComparer.Ordinal);
         private readonly List<SignalHardwareVisuals> _hardwareVisuals = new List<SignalHardwareVisuals>(24);
-        private readonly List<RoundaboutRing> _roundaboutRings = new List<RoundaboutRing>(8);
-        private readonly HashSet<string> _throttledTargetsScratch = new HashSet<string>(StringComparer.Ordinal);
         private readonly HashSet<LaneSegment> _steppedLanesScratch = new HashSet<LaneSegment>();
 
         private float _simulatedTime;
@@ -229,23 +227,21 @@ namespace SmartCityTraffic.Algorithms
                 roadGraph = UnityEngine.Object.FindAnyObjectByType<RoadGraph>();
             }
 
-            _roundaboutRings.Clear();
-            RoundaboutRing[] foundRings = UnityEngine.Object.FindObjectsByType<RoundaboutRing>();
-            for (int i = 0; i < foundRings.Length; i++)
+            if (roundaboutRing == null)
             {
-                if (foundRings[i] != null)
+                if (roadGraph != null)
                 {
-                    _roundaboutRings.Add(foundRings[i]);
+                    IntersectionNode rbNode = roadGraph.GetIntersection(NetworkedSmartController.RoundaboutNodeId);
+                    if (rbNode != null && rbNode.roundaboutRing != null)
+                    {
+                        roundaboutRing = rbNode.roundaboutRing;
+                    }
                 }
-            }
 
-            if (roundaboutRing == null && _roundaboutRings.Count > 0)
-            {
-                roundaboutRing = _roundaboutRings[0];
-            }
-            else if (roundaboutRing != null && !_roundaboutRings.Contains(roundaboutRing))
-            {
-                _roundaboutRings.Add(roundaboutRing);
+                if (roundaboutRing == null)
+                {
+                    roundaboutRing = UnityEngine.Object.FindAnyObjectByType<RoundaboutRing>();
+                }
             }
 
             if (signalControllers == null)
@@ -356,22 +352,16 @@ namespace SmartCityTraffic.Algorithms
                 }
             }
 
-            // 2. Topology-agnostic Multi-Roundabout targeted saturation throttling
-            for (int rIdx = 0; rIdx < _roundaboutRings.Count; rIdx++)
+            // 2. Roundabout (RB_1) targeted saturation throttling
+            if (roundaboutRing != null)
             {
-                RoundaboutRing ring = _roundaboutRings[rIdx];
-                if (ring == null)
-                {
-                    continue;
-                }
-
-                float ringOccupancy = ring.GetCirculatingOccupancy();
+                float ringOccupancy = roundaboutRing.GetCirculatingOccupancy();
                 float maxArcOccupancy = 0f;
-                if (ring.circulatingArcs != null)
+                if (roundaboutRing.circulatingArcs != null)
                 {
-                    for (int a = 0; a < ring.circulatingArcs.Count; a++)
+                    for (int a = 0; a < roundaboutRing.circulatingArcs.Count; a++)
                     {
-                        LaneSegment arc = ring.circulatingArcs[a];
+                        LaneSegment arc = roundaboutRing.circulatingArcs[a];
                         if (arc != null)
                         {
                             float arcOcc = arc.GetOccupancy();
@@ -392,41 +382,29 @@ namespace SmartCityTraffic.Algorithms
                     float throttleFactor = Mathf.Clamp01(0.30f + 0.70f * normalizedExcess);
                     float reportedOccupancy = Mathf.Max(ringOccupancy, maxArcOccupancy);
 
-                    IntersectionNode rbNode = ring.GetComponent<IntersectionNode>();
-                    string rbNodeId = rbNode != null && !string.IsNullOrEmpty(rbNode.nodeId)
-                        ? rbNode.nodeId
-                        : ring.gameObject.name;
-
-                    _throttledTargetsScratch.Clear();
-                    if (rbNode != null && rbNode.incomingLanes != null)
+                    DispatchMessage(new NeighborMessage
                     {
-                        for (int lIdx = 0; lIdx < rbNode.incomingLanes.Count; lIdx++)
-                        {
-                            LaneSegment inLane = rbNode.incomingLanes[lIdx];
-                            if (inLane == null || inLane.isRoundaboutArc || inLane.isSpawnerLane ||
-                                string.IsNullOrEmpty(inLane.fromNodeId))
-                            {
-                                continue;
-                            }
+                        senderNodeId = NetworkedSmartController.RoundaboutNodeId,
+                        targetNodeId = "J4_B",
+                        messageType = NeighborMessageType.RoundaboutThrottle,
+                        timestamp = _simulatedTime,
+                        targetApproachOrLaneId = "C_J4B_RB1_Fwd_L0",
+                        downstreamOccupancy = reportedOccupancy,
+                        roundaboutThrottleFactor = throttleFactor,
+                        summary = $"RB_1 occ={ringOccupancy * 100f:F0}% arcMax={maxArcOccupancy * 100f:F0}% throttle={throttleFactor:F2}"
+                    });
 
-                            if (!_throttledTargetsScratch.Add(inLane.fromNodeId))
-                            {
-                                continue;
-                            }
-
-                            DispatchMessage(new NeighborMessage
-                            {
-                                senderNodeId = rbNodeId,
-                                targetNodeId = inLane.fromNodeId,
-                                messageType = NeighborMessageType.RoundaboutThrottle,
-                                timestamp = _simulatedTime,
-                                targetApproachOrLaneId = inLane.laneId,
-                                downstreamOccupancy = reportedOccupancy,
-                                roundaboutThrottleFactor = throttleFactor,
-                                summary = $"{rbNodeId} occ={ringOccupancy * 100f:F0}% arcMax={maxArcOccupancy * 100f:F0}% throttle={throttleFactor:F2}"
-                            });
-                        }
-                    }
+                    DispatchMessage(new NeighborMessage
+                    {
+                        senderNodeId = NetworkedSmartController.RoundaboutNodeId,
+                        targetNodeId = "JT_1",
+                        messageType = NeighborMessageType.RoundaboutThrottle,
+                        timestamp = _simulatedTime,
+                        targetApproachOrLaneId = "C_JT1_RB1_Fwd_L0",
+                        downstreamOccupancy = reportedOccupancy,
+                        roundaboutThrottleFactor = throttleFactor,
+                        summary = $"RB_1 occ={ringOccupancy * 100f:F0}% arcMax={maxArcOccupancy * 100f:F0}% throttle={throttleFactor:F2}"
+                    });
                 }
             }
 

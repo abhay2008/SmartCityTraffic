@@ -90,10 +90,10 @@ namespace SmartCityTraffic.Tests.EditMode
                 Assert.AreEqual(1, ring.GetCirculatingVehicleCount(), "Continuation connector vehicle must be counted.");
                 Assert.Greater(ring.GetCirculatingOccupancy(), 0f, "Continuation connector vehicle must contribute to occupancy.");
 
-                // Entry point 10 deg clockwise ahead of the continuation connector midpoint should see a small gap & yield (LHT).
+                // Entry point 10 deg CCW ahead of the continuation connector midpoint should see a small gap & yield.
                 Vector3 connPos = contConn.SamplePosition(contConn.TotalLength * 0.5f);
                 float connAngle = ring.GetWorldAngleRad(connPos);
-                float entryAngle = connAngle - 10f * Mathf.Deg2Rad;
+                float entryAngle = connAngle + 10f * Mathf.Deg2Rad;
                 Vector3 entryPoint = ring.centerPosition +
                     new Vector3(Mathf.Cos(entryAngle), 0f, Mathf.Sin(entryAngle)) * ring.ringRadius;
 

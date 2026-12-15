@@ -8,11 +8,9 @@ namespace SmartCityTraffic.RoadNetwork
     public class CorridorSegmentData
     {
         public string corridorId;
-        public string roadName;
         public string fromNodeId;
         public string toNodeId;
         public bool isOneWay;
-        public bool isRoundabout;
         public int lanesPerDirection;
         public float laneWidth = 3.5f;
         public float roadWidth = 7.0f;
@@ -25,27 +23,15 @@ namespace SmartCityTraffic.RoadNetwork
         public List<LaneSegment> reverseLanes = new List<LaneSegment>();
     }
 
-    [Serializable]
-    public class ParkPolygonData
-    {
-        public string parkName;
-        public List<Vector3> points = new List<Vector3>();
-    }
-
     [DisallowMultipleComponent]
     public class RoadGraph : MonoBehaviour
     {
-        [Header("Topology Mode")]
-        public CityTopologyMode topologyMode = CityTopologyMode.BengaluruCBD;
-        public bool isLeftHandTraffic = true;
-
         [Header("Graph Collections")]
         public List<IntersectionNode> intersections = new List<IntersectionNode>();
         public List<BoundaryGate> gates = new List<BoundaryGate>();
         public List<LaneSegment> lanes = new List<LaneSegment>();
         public List<JunctionConnector> connectors = new List<JunctionConnector>();
         public List<CorridorSegmentData> corridors = new List<CorridorSegmentData>();
-        public List<ParkPolygonData> parks = new List<ParkPolygonData>();
 
         private readonly Dictionary<string, IntersectionNode> _intersectionLookup = new Dictionary<string, IntersectionNode>(StringComparer.Ordinal);
         private readonly Dictionary<string, BoundaryGate> _gateLookup = new Dictionary<string, BoundaryGate>(StringComparer.Ordinal);

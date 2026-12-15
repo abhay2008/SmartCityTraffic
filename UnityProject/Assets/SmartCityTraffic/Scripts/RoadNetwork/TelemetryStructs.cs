@@ -8,18 +8,13 @@ namespace SmartCityTraffic.RoadNetwork
         public string laneId;
         public int queueCount;
         public int totalVehicleCount;
-        public float queuePcu;
-        public float totalPcu;
         public float occupancy;
         public float arrivalRateVehPerSec;
         public float timeSinceLastDetection;
         public float maxWaitSeconds;
         public float cumulativeWaitSeconds;
         public int platoonCount;
-        public float platoonPcu;
         public float platoonEtaSeconds;
-        public bool hasEmergencyVehicle;
-        public bool hasBusPriority;
     }
 
     [Serializable]
@@ -31,7 +26,6 @@ namespace SmartCityTraffic.RoadNetwork
         public float timestamp;
         public string targetApproachOrLaneId;
         public int platoonSize;
-        public float platoonPcu;
         public float platoonEtaSeconds;
         public float downstreamOccupancy;
         public float backpressureValue;
@@ -61,14 +55,10 @@ namespace SmartCityTraffic.RoadNetwork
         public int completedVehicleCount;
         public int totalSpawnedCount;
         public float throughputVehiclesPerMinute;
-        public float throughputPcuPerMinute;
         public float averageWaitSeconds;
-        public float averageDelayPerPcuSeconds;
         public float maxWaitSeconds;
         public float averageSpeedMps;
         public float simulatedTimeSeconds;
-        public int spillbackEvents;
         public ControlMode activeControlMode;
-        public SimulationScenario activeScenario;
     }
 }

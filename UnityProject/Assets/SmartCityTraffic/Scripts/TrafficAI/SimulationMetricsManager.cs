@@ -12,18 +12,13 @@ namespace SmartCityTraffic.TrafficAI
 
         [Header("Live Runtime Telemetry (Read-Only)")]
         [SerializeField] private int completedVehicleCount;
-        [SerializeField] private float completedPcuSum;
-        [SerializeField] private float cumulativeDelayPcuSeconds;
-        [SerializeField] private int spillbackEvents;
         [SerializeField] private int totalSpawnedCount;
         [SerializeField] private float completedWaitSumSeconds;
         [SerializeField] private float completedMaxWaitSeconds;
         [SerializeField] private float simulatedTimeSeconds;
         [SerializeField] private ControlMode activeControlMode = ControlMode.FixedTime;
-        [SerializeField] private SimulationScenario activeScenario = SimulationScenario.NormalDay;
 
-        private readonly List<VehicleAgent> _activeVehicles = new List<VehicleAgent>(240);
-        private readonly HashSet<int> _reportedSpillbackIds = new HashSet<int>();
+        private readonly List<VehicleAgent> _activeVehicles = new List<VehicleAgent>(160);
         private readonly HashSet<string> _visitedJunctionIds = new HashSet<string>();
         private readonly HashSet<string> _visitedCorridorIds = new HashSet<string>();
         private readonly Dictionary<string, int> _junctionTraversalCounts = new Dictionary<string, int>();
@@ -41,31 +36,6 @@ namespace SmartCityTraffic.TrafficAI
         public int TotalSpawnedCount => totalSpawnedCount;
         public float SimulatedTimeSeconds => simulatedTimeSeconds;
         public ControlMode ActiveControlMode => activeControlMode;
-        public SimulationScenario ActiveScenario => activeScenario;
-        public int SpillbackEvents => spillbackEvents;
-        public float CompletedPcuSum => completedPcuSum;
-        public float CumulativeDelayPcuSeconds => cumulativeDelayPcuSeconds;
-
-        public void SetActiveScenario(SimulationScenario scenario)
-        {
-            activeScenario = scenario;
-        }
-
-        public void RecordDelayPcuSeconds(float pcuSeconds)
-        {
-            if (pcuSeconds > 0f)
-            {
-                cumulativeDelayPcuSeconds += pcuSeconds;
-            }
-        }
-
-        public void ReportSpillbackHold(VehicleAgent vehicle)
-        {
-            if (vehicle != null && _reportedSpillbackIds.Add(vehicle.VehicleId))
-            {
-                spillbackEvents++;
-            }
-        }
 
         public IReadOnlyCollection<string> VisitedJunctionIds => _visitedJunctionIds;
         public IReadOnlyCollection<string> VisitedCorridorIds => _visitedCorridorIds;
@@ -89,7 +59,7 @@ namespace SmartCityTraffic.TrafficAI
         {
             get
             {
-                ComputeActiveTelemetry(out float activeWaitSum, out _, out _, out _);
+                ComputeActiveTelemetry(out float activeWaitSum, out _, out _);
                 int totalCount = completedVehicleCount + _activeVehicles.Count;
                 if (totalCount <= 0)
                 {
@@ -104,7 +74,7 @@ namespace SmartCityTraffic.TrafficAI
         {
             get
             {
-                ComputeActiveTelemetry(out _, out float activeMaxWait, out _, out _);
+                ComputeActiveTelemetry(out _, out float activeMaxWait, out _);
                 return Mathf.Max(completedMaxWaitSeconds, activeMaxWait);
             }
         }
@@ -113,7 +83,7 @@ namespace SmartCityTraffic.TrafficAI
         {
             get
             {
-                ComputeActiveTelemetry(out _, out _, out float avgSpeed, out _);
+                ComputeActiveTelemetry(out _, out _, out float avgSpeed);
                 return avgSpeed;
             }
         }
@@ -163,8 +133,6 @@ namespace SmartCityTraffic.TrafficAI
             if (_activeVehicles.Remove(vehicle))
             {
                 completedVehicleCount++;
-                completedPcuSum += vehicle.PcuWeight;
-                _reportedSpillbackIds.Remove(vehicle.VehicleId);
                 float wait = Mathf.Max(0f, vehicle.WaitSeconds);
                 completedWaitSumSeconds += wait;
                 if (wait > completedMaxWaitSeconds)
@@ -240,7 +208,7 @@ namespace SmartCityTraffic.TrafficAI
 
         public SimulationMetricsSnapshot GetSnapshot()
         {
-            ComputeActiveTelemetry(out float activeWaitSum, out float activeMaxWait, out float avgSpeed, out float activePcuSum);
+            ComputeActiveTelemetry(out float activeWaitSum, out float activeMaxWait, out float avgSpeed);
 
             int activeCount = _activeVehicles.Count;
             int totalVeh = completedVehicleCount + activeCount;
@@ -249,11 +217,6 @@ namespace SmartCityTraffic.TrafficAI
             float throughput = simulatedTimeSeconds > 0.1f
                 ? completedVehicleCount / (simulatedTimeSeconds / 60.0f)
                 : 0f;
-            float throughputPcu = simulatedTimeSeconds > 0.1f
-                ? completedPcuSum / (simulatedTimeSeconds / 60.0f)
-                : 0f;
-            float totalPcu = completedPcuSum + activePcuSum;
-            float avgDelayPerPcu = totalPcu > 0.1f ? cumulativeDelayPcuSeconds / totalPcu : avgWait;
 
             return new SimulationMetricsSnapshot
             {
@@ -261,41 +224,12 @@ namespace SmartCityTraffic.TrafficAI
                 completedVehicleCount = completedVehicleCount,
                 totalSpawnedCount = totalSpawnedCount,
                 throughputVehiclesPerMinute = throughput,
-                throughputPcuPerMinute = throughputPcu,
                 averageWaitSeconds = avgWait,
-                averageDelayPerPcuSeconds = avgDelayPerPcu,
                 maxWaitSeconds = maxWait,
                 averageSpeedMps = avgSpeed,
                 simulatedTimeSeconds = simulatedTimeSeconds,
-                spillbackEvents = spillbackEvents,
-                activeControlMode = activeControlMode,
-                activeScenario = activeScenario
+                activeControlMode = activeControlMode
             };
-        }
-
-        public string ExportBenchmarkCsv(string outputDirectory = null)
-        {
-            if (string.IsNullOrEmpty(outputDirectory))
-            {
-                System.IO.DirectoryInfo root = new System.IO.DirectoryInfo(Application.dataPath).Parent?.Parent;
-                outputDirectory = System.IO.Path.Combine(
-                    root != null ? root.FullName : Application.persistentDataPath,
-                    "Docs",
-                    "Benchmarks");
-            }
-
-            System.IO.Directory.CreateDirectory(outputDirectory);
-            string filePath = System.IO.Path.Combine(
-                outputDirectory,
-                $"bengaluru_benchmark_{System.DateTime.Now:yyyyMMdd_HHmmss}.csv");
-
-            SimulationMetricsSnapshot snap = GetSnapshot();
-            string csv =
-                "Timestamp,ControlMode,Scenario,SimTimeS,ActiveVehicles,CompletedVehicles,ThroughputVehPerMin,ThroughputPcuPerMin,AvgWaitSec,AvgDelaySecPerPCU,MaxWaitSec,AvgSpeedMps,SpillbackEvents\n" +
-                $"{System.DateTime.Now:O},{snap.activeControlMode},{snap.activeScenario},{snap.simulatedTimeSeconds:F1},{snap.activeVehicleCount},{snap.completedVehicleCount},{snap.throughputVehiclesPerMinute:F2},{snap.throughputPcuPerMinute:F2},{snap.averageWaitSeconds:F2},{snap.averageDelayPerPcuSeconds:F2},{snap.maxWaitSeconds:F2},{snap.averageSpeedMps:F2},{snap.spillbackEvents}\n";
-
-            System.IO.File.WriteAllText(filePath, csv);
-            return filePath;
         }
 
         public void ResetMetrics()
@@ -314,10 +248,6 @@ namespace SmartCityTraffic.TrafficAI
             }
 
             completedVehicleCount = 0;
-            completedPcuSum = 0f;
-            cumulativeDelayPcuSeconds = 0f;
-            spillbackEvents = 0;
-            _reportedSpillbackIds.Clear();
             totalSpawnedCount = _activeVehicles.Count;
             completedWaitSumSeconds = 0f;
             completedMaxWaitSeconds = 0f;
@@ -334,11 +264,10 @@ namespace SmartCityTraffic.TrafficAI
             ResetMetrics();
         }
 
-        private void ComputeActiveTelemetry(out float activeWaitSum, out float activeMaxWait, out float avgSpeed, out float activePcuSum)
+        private void ComputeActiveTelemetry(out float activeWaitSum, out float activeMaxWait, out float avgSpeed)
         {
             activeWaitSum = 0f;
             activeMaxWait = 0f;
-            activePcuSum = 0f;
             float speedSum = 0f;
             int validCount = 0;
 
@@ -351,7 +280,6 @@ namespace SmartCityTraffic.TrafficAI
                     continue;
                 }
 
-                activePcuSum += v.PcuWeight;
                 float w = Mathf.Max(0f, v.WaitSeconds);
                 activeWaitSum += w;
                 if (w > activeMaxWait)

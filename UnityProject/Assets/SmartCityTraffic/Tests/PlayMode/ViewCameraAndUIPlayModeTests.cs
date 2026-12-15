@@ -55,16 +55,7 @@ namespace SmartCityTraffic.Tests.PlayMode
 
             // 1. TacticalMapOverlay built counts.
             overlay.EnsureBuilt();
-            bool isBengaluru = controllerMgr.roadGraph != null &&
-                               controllerMgr.roadGraph.topologyMode == CityTopologyMode.BengaluruCBD;
-            if (isBengaluru)
-            {
-                Assert.GreaterOrEqual(overlay.StopBarCount, 40, "Expected Bengaluru CBD signalized stop-line bars.");
-            }
-            else
-            {
-                Assert.AreEqual(24, overlay.StopBarCount, "Expected 24 signalized stop-line bars.");
-            }
+            Assert.AreEqual(24, overlay.StopBarCount, "Expected 24 signalized stop-line bars.");
             Assert.Greater(overlay.ChevronCount, 0, "Expected procedural one-way chevrons.");
             Assert.Greater(overlay.QueueStripCount, 0, "Expected queue density strips.");
 
@@ -83,7 +74,7 @@ namespace SmartCityTraffic.Tests.PlayMode
             yield return null;
             Assert.IsTrue(camCtrl.Is2DMapMode, "ViewModeButton must switch camera to 2D Map mode.");
             Assert.IsTrue(camCtrl.targetCamera.orthographic, "2D Map mode must use orthographic camera.");
-            Assert.AreEqual(camCtrl.EffectiveDefaultMapOrthoSize, camCtrl.targetCamera.orthographicSize, 0.5f);
+            Assert.AreEqual(CityCameraController.DefaultMapOrthoSize, camCtrl.targetCamera.orthographicSize, 0.5f);
             Assert.IsTrue(overlay.Is2DHighlightActive, "TacticalMapOverlay must activate 2D highlights in 2D Map mode.");
             Assert.Greater(overlay.ChevronCount, 0, "Expected ChevronCount > 0 in 2D Map mode.");
             Assert.IsTrue(chevronsRoot.gameObject.activeSelf, "TacticalMapOverlay must activate OneWayChevrons in 2D Map mode.");
@@ -95,9 +86,7 @@ namespace SmartCityTraffic.Tests.PlayMode
             Assert.IsFalse(chevronsRoot.gameObject.activeSelf, "TacticalMapOverlay must hide OneWayChevrons after returning to 3D View.");
 
             // 3. Test all 6 junction preset quick-jump buttons & JunctionInspectorPanel.
-            string[] junctionIds = isBengaluru
-                ? new[] { "N_6", "N_90", "N_74", "N_9", "N_60", "N_59" }
-                : new[] { "J4_A", "J4_B", "J4_C", "JT_1", "JT_2", "RB_1" };
+            string[] junctionIds = { "J4_A", "J4_B", "J4_C", "JT_1", "JT_2", "RB_1" };
             for (int i = 0; i < junctionIds.Length; i++)
             {
                 string jId = junctionIds[i];
@@ -173,10 +162,9 @@ namespace SmartCityTraffic.Tests.PlayMode
                 dashboard.RushHourButton.GetComponent<RectTransform>(),
                 "SpawnRateSlider handle must not overlap RushHourButton.");
 
-            string firstJunctionId = isBengaluru ? "N_6" : "J4_A";
-            dashboard.GetJunctionButton(firstJunctionId).onClick.Invoke();
+            dashboard.GetJunctionButton("J4_A").onClick.Invoke();
             yield return null;
-            Assert.AreEqual(firstJunctionId, camCtrl.SelectedJunctionId);
+            Assert.AreEqual("J4_A", camCtrl.SelectedJunctionId);
             dashboard.OverviewButton.onClick.Invoke();
             yield return null;
             Assert.IsTrue(
@@ -215,12 +203,7 @@ namespace SmartCityTraffic.Tests.PlayMode
             Time.timeScale = 1.0f;
             overlay.RefreshVisuals(Time.unscaledTime);
             dashboard.RefreshTelemetry();
-            string inspectNodeId = "J4_B";
-            if (isBengaluru && controllerMgr.signalControllers.Count > 0 && controllerMgr.signalControllers[0].intersectionNode != null)
-            {
-                inspectNodeId = controllerMgr.signalControllers[0].intersectionNode.nodeId;
-            }
-            dashboard.OnJumpToJunctionClicked(inspectNodeId);
+            dashboard.OnJumpToJunctionClicked("J4_B");
             yield return null;
             Canvas.ForceUpdateCanvases();
 
@@ -232,10 +215,8 @@ namespace SmartCityTraffic.Tests.PlayMode
                 dashboard.InspectorPanel.NeighborMessagesText.text.Contains("IN ("),
                 "JunctionInspectorPanel should display live V2I message sections in NetworkedSmart mode.");
             Assert.IsTrue(
-                dashboard.InspectorPanel.DemandScoreText.text.Contains(isBengaluru ? "P1" : "P4"),
-                isBengaluru
-                    ? "Bengaluru Inspector DemandScoreText should display multi-phase demand (P0, P1...)."
-                    : "J4_B Inspector DemandScoreText should display all 5 phases (P0..P4).");
+                dashboard.InspectorPanel.DemandScoreText.text.Contains("P4"),
+                "J4_B Inspector DemandScoreText should display all 5 phases (P0..P4).");
 
             RectTransform inspectorPanelRect = dashboard.InspectorPanel.PanelRoot.GetComponent<RectTransform>();
             Assert.IsNotNull(inspectorPanelRect, "JunctionInspectorPanel PanelRoot RectTransform missing.");

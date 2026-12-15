@@ -149,8 +149,8 @@ namespace SmartCityTraffic.TrafficAI
                     }
 
                     LaneSegment vLane = conn.outgoingLane;
-                    // Never traverse through a blocked lane or intermediate sink lane that is not the target.
-                    if (vLane.isBlockedByIncident || (vLane.isSinkLane && vLane != targetSinkLane))
+                    // Never traverse through an intermediate sink lane that is not the target.
+                    if (vLane.isSinkLane && vLane != targetSinkLane)
                     {
                         continue;
                     }

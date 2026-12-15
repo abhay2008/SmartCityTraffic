@@ -725,15 +725,15 @@ namespace SmartCityTraffic.Tests.EditMode
             Assert.IsNotNull(l0);
 
             JunctionConnector straightConn = FindPhaseConnector(j4b.phases[0], l0, TurnType.Straight);
-            JunctionConnector rightTurnConn = FindPhaseConnector(j4b.phases[1], l0, TurnType.Right);
+            JunctionConnector leftConn = FindPhaseConnector(j4b.phases[1], l0, TurnType.Left);
             Assert.IsNotNull(straightConn);
-            Assert.IsNotNull(rightTurnConn);
+            Assert.IsNotNull(leftConn);
 
             var vehicles = new List<StubRoutedRoadVehicle>();
             try
             {
                 float len = l0.TotalLength;
-                var headRightTurn = new StubRoutedRoadVehicle
+                var headLeft = new StubRoutedRoadVehicle
                 {
                     VehicleId = 850,
                     DistanceAlongLane = len - 3.0f,
@@ -741,10 +741,10 @@ namespace SmartCityTraffic.Tests.EditMode
                     WaitSeconds = 0f,
                     IsStopped = true,
                     CurrentLane = l0,
-                    UpcomingConnector = rightTurnConn
+                    UpcomingConnector = leftConn
                 };
-                l0.RegisterVehicle(headRightTurn);
-                vehicles.Add(headRightTurn);
+                l0.RegisterVehicle(headLeft);
+                vehicles.Add(headLeft);
 
                 float p1SoloScore = computePhaseScore(j4b, 1);
                 Assert.Greater(p1SoloScore, 0f);
@@ -772,7 +772,7 @@ namespace SmartCityTraffic.Tests.EditMode
                 Assert.Greater(
                     p1WithBlockedBehindScore,
                     p1SoloScore,
-                    $"{controller.DisplayName}: P1 must receive head-blocker clearance priority when vehicles are queued behind the protected right-turner.");
+                    $"{controller.DisplayName}: P1 must receive head-blocker clearance priority when vehicles are queued behind the left-turner.");
 
                 // Reset to P0 Green and step until transition: must gap-out right after minGreen (~5.25s), NOT hold 20s.
                 j4b.ResetSignalState();
@@ -785,7 +785,7 @@ namespace SmartCityTraffic.Tests.EditMode
                 }
 
                 Assert.AreEqual(SignalAspect.Amber, j4b.CurrentAspect, $"{controller.DisplayName}: head-blocked P0 must gap out into Amber after minGreen.");
-                Assert.AreEqual(1, j4b.PendingPhaseIndex, $"{controller.DisplayName}: head-blocked P0 must switch to blocker phase P1 (EW_Right).");
+                Assert.AreEqual(1, j4b.PendingPhaseIndex, $"{controller.DisplayName}: head-blocked P0 must switch to blocker phase P1 (EW_Left).");
                 Assert.Less(simTime, 8.0f, $"{controller.DisplayName}: gap-out must occur near minGreen (~5.25s) instead of holding 20s.");
             }
             finally
@@ -793,76 +793,6 @@ namespace SmartCityTraffic.Tests.EditMode
                 l0.ClearVehicles();
                 ResetIncomingDetectors(j4b.intersectionNode);
             }
-        }
-
-        [Test]
-        public void NetworkedSmartController_TopologyAgnosticRoundaboutThrottle_SmoothSpillback_AndEvpPriority()
-        {
-            SignalController j4b = GetController("J4_B");
-            var smart = new NetworkedSmartController();
-            j4b.DrivenExternally = true;
-            j4b.SetController(smart);
-            j4b.ResetSignalState();
-            ResetIncomingDetectors(j4b.intersectionNode);
-
-            // 1. Topology-agnostic roundabout throttle: works for arbitrary roundabout nodeId (not just hardcoded RB_1)
-            SetLaneTelemetry("C_J4B_JT2_Rev_L0", queue: 4, total: 4, occ: 0.4f, arrivalRate: 0.2f, timeSinceDet: 0f, maxWait: 5f);
-            float baseP2Score = smart.ComputePhaseScore(j4b, 2, null);
-
-            // Redirect roundabout throttling check via C_J4B_RB1 incoming -> Phase 2 serves C_J4B_RB1_Rev_L0 -> Phase 0 feeds C_J4B_RB1_Fwd_L0.
-            SetLaneTelemetry("C_J4A_J4B_Fwd_L1", queue: 4, total: 4, occ: 0.35f, arrivalRate: 0.2f, timeSinceDet: 0f, maxWait: 5f);
-            float baseP0Score = smart.ComputePhaseScore(j4b, 0, null);
-            var rbThrottleMsg = new List<NeighborMessage>
-            {
-                new NeighborMessage
-                {
-                    senderNodeId = "RB_1",
-                    targetNodeId = "J4_B",
-                    messageType = NeighborMessageType.RoundaboutThrottle,
-                    targetApproachOrLaneId = "C_J4B_RB1_Fwd_L0",
-                    roundaboutThrottleFactor = 0.45f,
-                    downstreamOccupancy = 0.85f
-                }
-            };
-            float throttledP0Score = smart.ComputePhaseScore(j4b, 0, rbThrottleMsg);
-            Assert.Less(throttledP0Score, baseP0Score, "RoundaboutThrottle message must attenuate phase feeding that roundabout.");
-            Assert.GreaterOrEqual(baseP2Score, 0f);
-
-            // 2. Smooth spillback damping ramp (0.65 -> 0.88) monotonically reduces downstream-congested phase score
-            SetLaneTelemetry("C_J4B_J4C_Fwd_L0", queue: 4, total: 5, occ: 0.50f, arrivalRate: 0f, timeSinceDet: 0f, maxWait: 0f);
-            SetLaneTelemetry("C_J4B_J4C_Fwd_L1", queue: 4, total: 5, occ: 0.50f, arrivalRate: 0f, timeSinceDet: 0f, maxWait: 0f);
-            float sClear = smart.ComputePhaseScore(j4b, 0, null);
-
-            SetLaneTelemetry("C_J4B_J4C_Fwd_L0", queue: 7, total: 8, occ: 0.76f, arrivalRate: 0f, timeSinceDet: 0f, maxWait: 0f);
-            SetLaneTelemetry("C_J4B_J4C_Fwd_L1", queue: 7, total: 8, occ: 0.76f, arrivalRate: 0f, timeSinceDet: 0f, maxWait: 0f);
-            float sMidRamp = smart.ComputePhaseScore(j4b, 0, null);
-
-            SetLaneTelemetry("C_J4B_J4C_Fwd_L0", queue: 10, total: 11, occ: 0.92f, arrivalRate: 0f, timeSinceDet: 0f, maxWait: 0f);
-            SetLaneTelemetry("C_J4B_J4C_Fwd_L1", queue: 10, total: 11, occ: 0.92f, arrivalRate: 0f, timeSinceDet: 0f, maxWait: 0f);
-            float sBlocked = smart.ComputePhaseScore(j4b, 0, null);
-
-            Assert.Greater(sClear, sMidRamp, "Smooth spillback ramp at 0.76 occupancy must attenuate score relative to 0.50.");
-            Assert.Greater(sMidRamp, sBlocked, "Smooth spillback ramp at 0.92 occupancy must attenuate further than 0.76.");
-
-            // 3. Ambulance EVP priority triggers immediate switch after EmergencySafetyMinGreenSeconds (4.0s)
-            ResetIncomingDetectors(j4b.intersectionNode);
-            j4b.ResetSignalState();
-            AdvanceElapsedPastMinGreen(j4b, 4.1f);
-            SetLaneTelemetry("C_J4A_J4B_Fwd_L0", queue: 3, total: 3, occ: 0.3f, arrivalRate: 0.4f, timeSinceDet: 0f, maxWait: 2f);
-            LaneSegment evpLane = _graph.GetLane("C_J4B_JT2_Rev_L0");
-            evpLane.loopDetector.SetOverrideTelemetry(new DetectorTelemetry
-            {
-                laneId = "C_J4B_JT2_Rev_L0",
-                queueCount = 1,
-                totalVehicleCount = 1,
-                occupancy = 0.2f,
-                hasEmergencyVehicle = true,
-                maxWaitSeconds = 1f
-            });
-            ControllerDecision evpDecision = smart.Evaluate(j4b, 0.05f, null);
-            Assert.IsTrue(evpDecision.shouldSwitch, "Emergency vehicle on competing Phase 2 after 4.0s must trigger EVP switch.");
-            Assert.AreEqual(2, evpDecision.nextPhaseIndex);
-            ResetIncomingDetectors(j4b.intersectionNode);
         }
 
         private static void ResetIncomingDetectors(IntersectionNode node)

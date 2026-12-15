@@ -8,8 +8,6 @@ namespace SmartCityTraffic.RoadNetwork
     {
         [Header("Identity & Geometry")]
         public string nodeId;
-        public string displayName;
-        public bool isLandmark;
         public IntersectionType intersectionType;
         public Vector3 centerPosition;
         public float clearanceRadius = 12.5f;

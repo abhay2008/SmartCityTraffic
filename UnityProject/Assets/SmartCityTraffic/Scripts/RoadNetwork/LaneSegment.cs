@@ -9,21 +9,16 @@ namespace SmartCityTraffic.RoadNetwork
         [Header("Identity & Topology")]
         public string laneId;
         public string corridorId;
-        public string roadName;
         public int laneIndex;
         public int laneCountInDirection = 1;
         public float laneWidth = 3.5f;
         public float speedLimit = 13.9f;
         public bool isOneWay;
         public bool isRoundaboutArc;
-        public bool isBlockedByIncident;
         public string fromNodeId;
         public string toNodeId;
         public bool isSpawnerLane;
         public bool isSinkLane;
-
-        public const float EffectivePcuSlotMeters = 6.2f;
-        public float StorageCapacityPcu => Mathf.Max(2.0f, totalLength / EffectivePcuSlotMeters);
 
         [Header("Graph Connections")]
         public List<JunctionConnector> incomingConnectors = new List<JunctionConnector>();
