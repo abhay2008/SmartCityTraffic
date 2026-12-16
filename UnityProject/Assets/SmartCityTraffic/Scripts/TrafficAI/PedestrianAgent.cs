@@ -1,0 +1,767 @@
+using System.Collections.Generic;
+using Unity.Scripting.LifecycleManagement;
+using UnityEngine;
+
+namespace SmartCityTraffic.TrafficAI
+{
+    public enum PedestrianMood
+    {
+        Happy = 0,
+        Neutral = 1,
+        Angry = 2
+    }
+
+    /// <summary>
+    /// Purely kinematic pedestrian walker implementing:
+    /// - Tactical Layer (Zeng et al., 2017): POI-to-POI routing, curb-side waiting detection,
+    ///   pedestrian signal compliance (Green WALK / Red DON'T WALK), and look-both-ways gap check.
+    /// - Operational Layer (Helbing &amp; Molnar, 1995): Social Force Model (driving force + exponential
+    ///   pedestrian-pedestrian repulsion + vehicle avoidance) with zero Rigidbodies/Colliders.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [NoAutoStaticsCleanup]
+    public class PedestrianAgent : MonoBehaviour
+    {
+        private static readonly int ColorProp = Shader.PropertyToID("_Color");
+        private static readonly List<PedestrianAgent> AllActivePedestrians = new List<PedestrianAgent>(96);
+
+        // Helbing Social Force Model + Hard Non-Overlap parameters
+        private const float RelaxationTimeTau = 0.40f;
+        private const float PedRepulsionStrengthA = 3.2f;
+        private const float PedRepulsionRangeB = 0.42f;
+        private const float PersonalRadius = 0.36f;
+        private const float HardSeparationDist = 0.70f;
+        private const float MaxSocialAccel = 8.0f;
+        private const float MaxSidewalkLateralDev = 0.58f;
+
+        private static readonly Color[] ShirtPalette =
+        {
+            new Color(0.86f, 0.28f, 0.26f, 1f), // Crimson
+            new Color(0.22f, 0.56f, 0.88f, 1f), // Sky Blue
+            new Color(0.92f, 0.72f, 0.18f, 1f), // Mustard Yellow
+            new Color(0.24f, 0.74f, 0.54f, 1f), // Mint Teal
+            new Color(0.84f, 0.46f, 0.18f, 1f), // Terracotta Orange
+            new Color(0.62f, 0.38f, 0.82f, 1f), // Lavender Purple
+            new Color(0.90f, 0.92f, 0.95f, 1f), // Crisp White
+            new Color(0.26f, 0.36f, 0.52f, 1f), // Slate Navy
+            new Color(0.88f, 0.40f, 0.62f, 1f)  // Coral Pink
+        };
+
+        [Header("Visual Rig References")]
+        public Renderer torsoRenderer;
+        public Renderer faceRenderer;
+        public Material faceHappyMaterial;
+        public Material faceNeutralMaterial;
+        public Material faceAngryMaterial;
+        public Transform leftLegPivot;
+        public Transform rightLegPivot;
+        public Transform leftArmPivot;
+        public Transform rightArmPivot;
+
+        private PedestrianNetwork _network;
+        private System.Random _rng;
+        private int _pedestrianId;
+        private float _baseDesiredSpeed = 1.35f;
+        private float _lateralOffset;
+        private float _stridePhase;
+        private float _dwellTimer;
+        private Vector3 _velocity;
+
+        private int _currentNodeId = -1;
+        private readonly List<int> _path = new List<int>(64);
+        private int _pathStepIndex;
+
+        private bool _isCrossing;
+        private bool _isWaitingAtSignal;
+        private PedestrianCrosswalk _activeCrosswalk;
+        private PedestrianCrosswalk _waitingCrosswalk;
+        private MaterialPropertyBlock _mpb;
+        private PedestrianMood _currentMood = PedestrianMood.Neutral;
+        private float _currentCrossingWaitSeconds;
+        private float _moodDecayTimerSeconds;
+
+        public static IReadOnlyList<PedestrianAgent> ActivePedestrians => AllActivePedestrians;
+        public PedestrianMood CurrentMood => _currentMood;
+        public int PedestrianId => _pedestrianId;
+        public bool IsCrossing => _isCrossing;
+        public bool IsWaitingAtSignal => _isWaitingAtSignal;
+        public Vector3 Velocity => _velocity;
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        public static void ClearStaticRegistries()
+        {
+            AllActivePedestrians.Clear();
+        }
+
+        private void Awake()
+        {
+            _mpb = new MaterialPropertyBlock();
+            if (!AllActivePedestrians.Contains(this))
+            {
+                AllActivePedestrians.Add(this);
+            }
+        }
+
+        private void OnDestroy()
+        {
+            ClearWaitingCrosswalk();
+            ExitActiveCrosswalk();
+            AllActivePedestrians.Remove(this);
+        }
+
+        public void Initialize(int id, PedestrianNetwork network, int startNodeId, int seed)
+        {
+            _pedestrianId = id;
+            _network = network;
+            _rng = new System.Random(seed);
+            _currentNodeId = startNodeId;
+            _baseDesiredSpeed = 1.15f + (float)_rng.NextDouble() * 0.42f; // 1.15 - 1.57 m/s
+            _lateralOffset = ((float)_rng.NextDouble() - 0.5f) * 0.72f;
+            _stridePhase = (float)_rng.NextDouble() * Mathf.PI * 2f;
+            _velocity = Vector3.zero;
+            _isCrossing = false;
+            _isWaitingAtSignal = false;
+            _activeCrosswalk = null;
+            _waitingCrosswalk = null;
+            _currentCrossingWaitSeconds = 0f;
+            _moodDecayTimerSeconds = 0f;
+            SetMood(PedestrianMood.Neutral, force: true);
+
+            ApplyRandomShirtColor(id);
+
+            if (_network != null && startNodeId >= 0 && startNodeId < _network.nodes.Count)
+            {
+                Vector3 startPos = _network.nodes[startNodeId].position;
+                startPos.x += ((float)_rng.NextDouble() - 0.5f) * 0.35f;
+                startPos.z += ((float)_rng.NextDouble() - 0.5f) * 0.35f;
+                transform.position = startPos;
+            }
+
+            _dwellTimer = (float)_rng.NextDouble() * 1.5f;
+            PickNextDestination();
+        }
+
+        private void ApplyRandomShirtColor(int id)
+        {
+            if (torsoRenderer == null)
+            {
+                return;
+            }
+
+            if (_mpb == null)
+            {
+                _mpb = new MaterialPropertyBlock();
+            }
+
+            Color c = ShirtPalette[Mathf.Abs(id) % ShirtPalette.Length];
+            torsoRenderer.GetPropertyBlock(_mpb);
+            _mpb.SetColor(ColorProp, c);
+            torsoRenderer.SetPropertyBlock(_mpb);
+        }
+
+        public void StepAgent(float dt)
+        {
+            if (_network == null || dt <= 0f || _network.nodes.Count < 2)
+            {
+                return;
+            }
+
+            // 0. Decay post-crossing facial expression back to Neutral after ~60 seconds
+            if (!_isWaitingAtSignal && !_isCrossing && _moodDecayTimerSeconds > 0f)
+            {
+                _moodDecayTimerSeconds -= dt;
+                if (_moodDecayTimerSeconds <= 0f)
+                {
+                    _moodDecayTimerSeconds = 0f;
+                    SetMood(PedestrianMood.Neutral);
+                }
+            }
+
+            // 1. Dwell at POI or destination before choosing next trip
+            if (_dwellTimer > 0f)
+            {
+                ClearWaitingCrosswalk();
+                _dwellTimer -= dt;
+                _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 4.0f * dt);
+                ResolveHardPedestrianOverlap(false, transform.position, Vector3.forward, Vector3.right, 0f);
+                UpdateStrideAnimation(dt);
+                if (_dwellTimer <= 0f && (_path.Count < 2 || _pathStepIndex >= _path.Count))
+                {
+                    PickNextDestination();
+                }
+                return;
+            }
+
+            if (_path.Count < 2 || _pathStepIndex >= _path.Count)
+            {
+                ClearWaitingCrosswalk();
+                PickNextDestination();
+                if (_path.Count < 2)
+                {
+                    return;
+                }
+            }
+
+            int fromNodeId = _path[Mathf.Max(0, _pathStepIndex - 1)];
+            int toNodeId = _path[_pathStepIndex];
+            PedestrianEdge edge = _network.GetEdgeBetween(fromNodeId, toNodeId);
+            PedestrianCrosswalk crosswalk = (edge != null && edge.isCrosswalk)
+                ? _network.GetCrosswalk(edge.crosswalkIndex)
+                : null;
+
+            Vector3 fromPos = _network.nodes[fromNodeId].position;
+            Vector3 toPos = _network.nodes[toNodeId].position;
+
+            Vector3 segDir = toPos - fromPos;
+            segDir.y = 0f;
+            float segLen = segDir.magnitude;
+            segDir = segLen > 1e-4f ? segDir / segLen : Vector3.forward;
+            Vector3 segRight = new Vector3(segDir.z, 0f, -segDir.x);
+
+            // 2. Smart Crosswalk Decision (Tactical Layer + Look-Both-Ways Brain!)
+            if (crosswalk != null && !_isCrossing)
+            {
+                // Register as waiting near the crosswalk curb so the actuated signal detects us
+                SetWaitingCrosswalk(crosswalk);
+
+                bool lightIsGreen = crosswalk.CurrentAspect == PedestrianSignalAspect.Walk;
+                bool roadIsSafe = lightIsGreen && crosswalk.IsSafeToStepIntoCrosswalk();
+
+                if (!roadIsSafe)
+                {
+                    // Stand safely back on the sidewalk behind the curb edge while waiting for Green + clear road
+                    _isWaitingAtSignal = true;
+                    _currentCrossingWaitSeconds += dt;
+                    _moodDecayTimerSeconds = 0f;
+                    if (_currentCrossingWaitSeconds >= 8.0f)
+                    {
+                        SetMood(PedestrianMood.Angry);
+                    }
+                    else if (_currentCrossingWaitSeconds >= 3.5f)
+                    {
+                        SetMood(PedestrianMood.Neutral);
+                    }
+                    Vector3 waitSpot = fromPos - segDir * 0.55f + segRight * (_lateralOffset * 0.85f);
+                    waitSpot.y = fromPos.y;
+                    Vector3 toWait = waitSpot - transform.position;
+                    toWait.y = 0f;
+
+                    Vector3 waitRepulsion = ComputePedestrianRepulsion(transform.position, segDir) * 0.45f;
+                    if (toWait.magnitude > 0.22f)
+                    {
+                        Vector3 desiredVel = toWait.normalized * Mathf.Min(1.0f, toWait.magnitude * 1.8f);
+                        _velocity = Vector3.MoveTowards(_velocity, desiredVel, 4.5f * dt) + waitRepulsion * dt;
+                    }
+                    else
+                    {
+                        _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 6.0f * dt) + waitRepulsion * dt;
+                    }
+                    _velocity.y = 0f;
+                    if (_velocity.sqrMagnitude > 1.2f * 1.2f)
+                    {
+                        _velocity = _velocity.normalized * 1.2f;
+                    }
+
+                    Vector3 nextWaitPos = transform.position + _velocity * dt;
+                    // Never allow waiting crowd pressure to push someone forward off the curb onto the crosswalk!
+                    Vector3 relFrom = nextWaitPos - fromPos;
+                    relFrom.y = 0f;
+                    float fwdIntoRoad = Vector3.Dot(relFrom, segDir);
+                    if (fwdIntoRoad > -0.25f)
+                    {
+                        nextWaitPos -= segDir * (fwdIntoRoad + 0.25f);
+                    }
+                    nextWaitPos.y = Mathf.MoveTowards(nextWaitPos.y, fromPos.y, 2.2f * dt);
+                    transform.position = nextWaitPos;
+                    ResolveHardPedestrianOverlap(false, fromPos - segDir * 0.55f, segDir, segRight, 0.35f, clampBackOfCurb: true, curbAnchor: fromPos);
+
+                    // Face across the crosswalk toward the opposite pedestrian light
+                    Quaternion waitRot = Quaternion.LookRotation(segDir, Vector3.up);
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation, waitRot, 320f * dt);
+                    UpdateStrideAnimation(dt);
+                    return;
+                }
+
+                // Signal is GREEN and road is clear -> step off the curb and cross!
+                if (_currentCrossingWaitSeconds < 3.5f)
+                {
+                    SetMood(PedestrianMood.Happy);
+                }
+                else if (_currentCrossingWaitSeconds < 8.0f)
+                {
+                    SetMood(PedestrianMood.Neutral);
+                }
+                else
+                {
+                    SetMood(PedestrianMood.Angry);
+                }
+                _currentCrossingWaitSeconds = 0f;
+                _moodDecayTimerSeconds = 0f;
+
+                ClearWaitingCrosswalk();
+                _isWaitingAtSignal = false;
+                EnterCrosswalk(crosswalk);
+            }
+            else
+            {
+                ClearWaitingCrosswalk();
+                if (crosswalk == null && _isCrossing)
+                {
+                    ExitActiveCrosswalk();
+                }
+            }
+
+            _isWaitingAtSignal = false;
+
+            // 3. Target waypoint with small sidewalk lateral offset (tighter inside crosswalks)
+            float offsetScale = _isCrossing ? 0.50f : 0.70f;
+            Vector3 targetPos = toPos + segRight * (_lateralOffset * offsetScale);
+            float targetY = _isCrossing ? 0.02f : toPos.y;
+
+            Vector3 pos = transform.position;
+            Vector3 toTarget = targetPos - pos;
+            toTarget.y = 0f;
+            float distToTarget = toTarget.magnitude;
+
+            float arrivalThreshold = _isCrossing ? 0.35f : 0.45f;
+            if (distToTarget <= arrivalThreshold)
+            {
+                _currentNodeId = toNodeId;
+                _pathStepIndex++;
+
+                if (_isCrossing)
+                {
+                    ExitActiveCrosswalk();
+                }
+
+                if (_pathStepIndex >= _path.Count)
+                {
+                    bool atPoi = _network.nodes[_currentNodeId].isPoi;
+                    _dwellTimer = atPoi
+                        ? 3.0f + (float)_rng.NextDouble() * 5.0f
+                        : 0.4f + (float)_rng.NextDouble() * 1.4f;
+                    _path.Clear();
+                    return;
+                }
+
+                return;
+            }
+
+            // 4. Operational Layer: Helbing & Molnar (1995) Social Force Model + Sidestepping
+            float speedBoost = 1.0f;
+            if (_isCrossing && _activeCrosswalk != null && _activeCrosswalk.CurrentAspect != PedestrianSignalAspect.Walk)
+            {
+                speedBoost = 1.45f;
+            }
+
+            float vDesired = _baseDesiredSpeed * speedBoost;
+            Vector3 eDir = toTarget / Mathf.Max(1e-4f, distToTarget);
+
+            // Driving force F_0 = (v_0 * e - v) / tau
+            Vector3 drivingForce = (eDir * vDesired - _velocity) / RelaxationTimeTau;
+
+            // Repulsive + predictive sidestepping pedestrian-pedestrian social force
+            Vector3 socialForce = ComputePedestrianRepulsion(pos, eDir);
+
+            // Close-range vehicle interaction force while crossing
+            if (_isCrossing)
+            {
+                socialForce += ComputeVehicleAvoidance(pos, eDir);
+            }
+
+            Vector3 totalAccel = drivingForce + socialForce;
+            totalAccel.y = 0f;
+            if (totalAccel.sqrMagnitude > MaxSocialAccel * MaxSocialAccel)
+            {
+                totalAccel = totalAccel.normalized * MaxSocialAccel;
+            }
+
+            _velocity += totalAccel * dt;
+            _velocity.y = 0f;
+            float maxSpeed = vDesired * 1.30f;
+            if (_velocity.sqrMagnitude > maxSpeed * maxSpeed)
+            {
+                _velocity = _velocity.normalized * maxSpeed;
+            }
+
+            Vector3 nextPos = pos + _velocity * dt;
+
+            // Strict sidewalk lateral clamping when not crossing so pedestrians NEVER drift off pavers onto road asphalt
+            if (!_isCrossing && segLen > 0.25f)
+            {
+                nextPos = ClampToSidewalkCorridor(nextPos, fromPos, segDir, segRight, segLen, MaxSidewalkLateralDev);
+            }
+
+            nextPos.y = Mathf.MoveTowards(pos.y, targetY, 2.2f * dt);
+            transform.position = nextPos;
+
+            // Hard kinematic non-penetration pass so pedestrians never clip through each other
+            ResolveHardPedestrianOverlap(!_isCrossing && segLen > 0.25f, fromPos, segDir, segRight, segLen);
+
+            if (_velocity.sqrMagnitude > 0.04f)
+            {
+                Quaternion lookRot = Quaternion.LookRotation(_velocity.normalized, Vector3.up);
+                transform.rotation = Quaternion.RotateTowards(transform.rotation, lookRot, 420f * dt);
+            }
+
+            UpdateStrideAnimation(dt);
+        }
+
+        private Vector3 ComputePedestrianRepulsion(Vector3 myPos, Vector3 walkDir)
+        {
+            Vector3 force = Vector3.zero;
+            const float checkRadiusSq = 3.0f * 3.0f;
+            Vector3 walkRight = new Vector3(walkDir.z, 0f, -walkDir.x);
+
+            for (int i = 0; i < AllActivePedestrians.Count; i++)
+            {
+                PedestrianAgent other = AllActivePedestrians[i];
+                if (other == null || other == this)
+                {
+                    continue;
+                }
+
+                Vector3 diff = myPos - other.transform.position;
+                diff.y = 0f;
+                float distSq = diff.sqrMagnitude;
+                if (distSq > checkRadiusSq)
+                {
+                    continue;
+                }
+
+                float dist = Mathf.Sqrt(Mathf.Max(1e-6f, distSq));
+                Vector3 n = dist > 1e-4f
+                    ? diff / dist
+                    : (((_pedestrianId & 1) == 0) ? walkRight : -walkRight);
+                float rSum = PersonalRadius * 2.0f;
+
+                // Exponential social repulsion: A * exp((r_ab - d) / B) * n
+                float mag = PedRepulsionStrengthA * Mathf.Exp((rSum - dist) / PedRepulsionRangeB);
+                if (dist < rSum)
+                {
+                    mag += (rSum - dist) * 20.0f;
+                }
+                force += n * Mathf.Min(mag, 8.5f);
+
+                // Predictive lateral sidestepping when approaching another pedestrian ahead (keeps left in LHT)
+                Vector3 toOther = -diff;
+                float fwdAhead = Vector3.Dot(toOther, walkDir);
+                if (fwdAhead > 0.05f && fwdAhead < 2.6f)
+                {
+                    float lat = Vector3.Dot(toOther, walkRight);
+                    if (Mathf.Abs(lat) < 0.85f)
+                    {
+                        // Pass on the left (-walkRight) when nearly head-on, otherwise step away from other's side
+                        float sideSign = Mathf.Abs(lat) < 0.14f ? -1f : (lat > 0f ? -1f : 1f);
+                        float prox = 1.0f - Mathf.Clamp01(fwdAhead / 2.6f);
+                        force += walkRight * (sideSign * prox * 4.2f);
+                    }
+                }
+            }
+
+            return force;
+        }
+
+        private static Vector3 ClampToSidewalkCorridor(
+            Vector3 pos,
+            Vector3 segStart,
+            Vector3 segDir,
+            Vector3 segRight,
+            float segLen,
+            float maxLateral)
+        {
+            Vector3 rel = pos - segStart;
+            rel.y = 0f;
+            float along = Mathf.Clamp(Vector3.Dot(rel, segDir), -0.65f, segLen + 0.65f);
+            float lat = Mathf.Clamp(Vector3.Dot(rel, segRight), -maxLateral, maxLateral);
+            Vector3 clamped = segStart + segDir * along + segRight * lat;
+            clamped.y = pos.y;
+            return clamped;
+        }
+
+        private void ResolveHardPedestrianOverlap(
+            bool clampToCorridor,
+            Vector3 segStart,
+            Vector3 segDir,
+            Vector3 segRight,
+            float segLen,
+            bool clampBackOfCurb = false,
+            Vector3 curbAnchor = default)
+        {
+            Vector3 myPos = transform.position;
+            Vector3 correction = Vector3.zero;
+            int overlaps = 0;
+
+            for (int i = 0; i < AllActivePedestrians.Count; i++)
+            {
+                PedestrianAgent other = AllActivePedestrians[i];
+                if (other == null || other == this)
+                {
+                    continue;
+                }
+
+                Vector3 diff = myPos - other.transform.position;
+                diff.y = 0f;
+                float distSq = diff.sqrMagnitude;
+                if (distSq >= HardSeparationDist * HardSeparationDist)
+                {
+                    continue;
+                }
+
+                float dist = Mathf.Sqrt(distSq);
+                Vector3 pushDir;
+                if (dist > 1e-4f)
+                {
+                    pushDir = diff / dist;
+                }
+                else
+                {
+                    float ang = (_pedestrianId * 1.6180339f) * Mathf.PI * 2f;
+                    pushDir = new Vector3(Mathf.Cos(ang), 0f, Mathf.Sin(ang));
+                }
+
+                float pen = (HardSeparationDist - dist) * 0.55f;
+                correction += pushDir * pen;
+                overlaps++;
+            }
+
+            if (overlaps == 0)
+            {
+                return;
+            }
+
+            if (correction.sqrMagnitude > 0.35f * 0.35f)
+            {
+                correction = correction.normalized * 0.35f;
+            }
+
+            myPos += correction;
+
+            if (clampToCorridor)
+            {
+                myPos = ClampToSidewalkCorridor(myPos, segStart, segDir, segRight, segLen, MaxSidewalkLateralDev + 0.04f);
+            }
+            else if (clampBackOfCurb)
+            {
+                Vector3 relCurb = myPos - curbAnchor;
+                relCurb.y = 0f;
+                float fwdIntoRoad = Vector3.Dot(relCurb, segDir);
+                if (fwdIntoRoad > -0.25f)
+                {
+                    myPos -= segDir * (fwdIntoRoad + 0.25f);
+                }
+            }
+
+            transform.position = myPos;
+        }
+
+        private Vector3 ComputeVehicleAvoidance(Vector3 myPos, Vector3 walkDir)
+        {
+            Vector3 force = Vector3.zero;
+            IReadOnlyList<VehicleAgent> vehicles = VehicleAgent.ActiveAgents;
+            const float checkRadiusSq = 5.5f * 5.5f;
+
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                VehicleAgent v = vehicles[i];
+                if (v == null || v.IsCompleted || v.Speed <= 0.45f)
+                {
+                    continue;
+                }
+
+                Vector3 diff = myPos - v.transform.position;
+                diff.y = 0f;
+                float distSq = diff.sqrMagnitude;
+                if (distSq > checkRadiusSq || distSq < 1e-5f)
+                {
+                    continue;
+                }
+
+                float dist = Mathf.Sqrt(distSq);
+                Vector3 vFwd = v.transform.forward;
+                vFwd.y = 0f;
+                if (vFwd.sqrMagnitude > 1e-5f)
+                {
+                    vFwd.Normalize();
+                    // Ignore vehicles that are not moving toward this pedestrian
+                    if (Vector3.Dot(vFwd, diff / dist) < 0.25f)
+                    {
+                        continue;
+                    }
+                }
+
+                float safeDist = Mathf.Max(v.Length, v.Width) * 0.58f + PersonalRadius;
+                if (dist < safeDist + 1.8f)
+                {
+                    // Hurry across along walkDir rather than drifting sideways off the crosswalk
+                    Vector3 pushDir = (walkDir * 1.15f + (diff / dist) * 0.35f).normalized;
+                    float strength = Mathf.Clamp01((safeDist + 1.8f - dist) / 2.0f) * 5.5f;
+                    force += pushDir * strength;
+                }
+            }
+
+            return force;
+        }
+
+        private void UpdateStrideAnimation(float dt)
+        {
+            float speed = new Vector3(_velocity.x, 0f, _velocity.z).magnitude;
+            float speedNorm = Mathf.Clamp01(speed / Mathf.Max(0.5f, _baseDesiredSpeed));
+
+            if (speedNorm > 0.08f)
+            {
+                _stridePhase += dt * (4.8f + speed * 2.4f);
+            }
+
+            float swingAngle = Mathf.Sin(_stridePhase) * 34f * speedNorm;
+            if (leftLegPivot != null)
+            {
+                leftLegPivot.localRotation = Quaternion.Euler(swingAngle, 0f, 0f);
+            }
+            if (rightLegPivot != null)
+            {
+                rightLegPivot.localRotation = Quaternion.Euler(-swingAngle, 0f, 0f);
+            }
+            if (leftArmPivot != null)
+            {
+                leftArmPivot.localRotation = Quaternion.Euler(-swingAngle * 0.72f, 0f, 0f);
+            }
+            if (rightArmPivot != null)
+            {
+                rightArmPivot.localRotation = Quaternion.Euler(swingAngle * 0.72f, 0f, 0f);
+            }
+        }
+
+        private void SetWaitingCrosswalk(PedestrianCrosswalk cw)
+        {
+            if (_waitingCrosswalk == cw)
+            {
+                return;
+            }
+
+            ClearWaitingCrosswalk();
+            _waitingCrosswalk = cw;
+            if (_waitingCrosswalk != null)
+            {
+                _waitingCrosswalk.RegisterWaitingPedestrian();
+            }
+        }
+
+        private void ClearWaitingCrosswalk()
+        {
+            if (_waitingCrosswalk != null)
+            {
+                _waitingCrosswalk.UnregisterWaitingPedestrian();
+                _waitingCrosswalk = null;
+            }
+        }
+
+        private void EnterCrosswalk(PedestrianCrosswalk crosswalk)
+        {
+            if (_activeCrosswalk == crosswalk && _isCrossing)
+            {
+                return;
+            }
+
+            ExitActiveCrosswalk();
+            _activeCrosswalk = crosswalk;
+            _isCrossing = true;
+            if (_activeCrosswalk != null)
+            {
+                _activeCrosswalk.NotifyPedestrianEntered();
+            }
+        }
+
+        private void ExitActiveCrosswalk()
+        {
+            bool wasCrossing = _isCrossing;
+            if (_isCrossing && _activeCrosswalk != null)
+            {
+                _activeCrosswalk.NotifyPedestrianExited();
+            }
+
+            _isCrossing = false;
+            _activeCrosswalk = null;
+
+            if (wasCrossing && _currentMood != PedestrianMood.Neutral)
+            {
+                _moodDecayTimerSeconds = 60.0f;
+            }
+        }
+
+        private void SetMood(PedestrianMood mood, bool force = false)
+        {
+            if (!force && _currentMood == mood)
+            {
+                return;
+            }
+
+            _currentMood = mood;
+            if (faceRenderer == null)
+            {
+                return;
+            }
+
+            Material targetMat;
+            switch (mood)
+            {
+                case PedestrianMood.Happy:
+                    targetMat = faceHappyMaterial != null ? faceHappyMaterial : faceNeutralMaterial;
+                    break;
+                case PedestrianMood.Angry:
+                    targetMat = faceAngryMaterial != null ? faceAngryMaterial : faceNeutralMaterial;
+                    break;
+                default:
+                    targetMat = faceNeutralMaterial;
+                    break;
+            }
+
+            if (targetMat != null)
+            {
+                faceRenderer.sharedMaterial = targetMat;
+            }
+        }
+
+        private void PickNextDestination()
+        {
+            if (_network == null || _network.nodes.Count < 2)
+            {
+                return;
+            }
+
+            for (int attempt = 0; attempt < 10; attempt++)
+            {
+                int goalId;
+                bool choosePoi = _network.poiNodeIndices.Count > 0 && _rng.NextDouble() < 0.75;
+                if (choosePoi)
+                {
+                    goalId = _network.poiNodeIndices[_rng.Next(_network.poiNodeIndices.Count)];
+                }
+                else
+                {
+                    goalId = _rng.Next(_network.nodes.Count);
+                }
+
+                if (goalId == _currentNodeId)
+                {
+                    continue;
+                }
+
+                if (_network.TryFindPath(_currentNodeId, goalId, _path) && _path.Count >= 2)
+                {
+                    _pathStepIndex = 1;
+                    return;
+                }
+            }
+
+            List<int> neighbors = _network.nodes[_currentNodeId].neighborNodeIds;
+            if (neighbors != null && neighbors.Count > 0)
+            {
+                _path.Clear();
+                _path.Add(_currentNodeId);
+                _path.Add(neighbors[_rng.Next(neighbors.Count)]);
+                _pathStepIndex = 1;
+            }
+        }
+    }
+}

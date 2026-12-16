@@ -35,40 +35,12 @@ namespace SmartCityTraffic.Tests.EditMode
         {
             Assert.AreEqual(6, _graph.intersections.Count, "City must contain exactly 6 junctions.");
 
-            AssertJunction("J4_A", IntersectionType.FourWay, true, new Vector3(-76f, 0f, -18f), 12.5f);
-            AssertJunction("J4_B", IntersectionType.FourWay, true, new Vector3(-6f, 0f, -8f), 12.5f);
-            AssertJunction("J4_C", IntersectionType.FourWay, true, new Vector3(74f, 0f, -20f), 12.5f);
-            AssertJunction("JT_1", IntersectionType.TJunction, true, new Vector3(-64f, 0f, 44f), 10.5f);
-            AssertJunction("JT_2", IntersectionType.TJunction, true, new Vector3(6f, 0f, -68f), 10.5f);
-            AssertJunction("RB_1", IntersectionType.Roundabout, false, new Vector3(20f, 0f, 48f), 17.5f);
-        }
-
-        [Test]
-        public void J4B_HasAngledNonOrthogonalApproachGeometry()
-        {
-            IntersectionNode j4b = _graph.GetIntersection("J4_B");
-            Assert.IsNotNull(j4b);
-
-            // Verify chord angles match SPEC 4.2 angled layout:
-            // W (+8.2 deg), E (-8.5 deg), N (+65.1 deg), S (-78.7 deg)
-            AssertCorridorChordAngle("C_J4A_J4B", 8.13f, 1.0f);
-            AssertCorridorChordAngle("C_J4B_J4C", -8.53f, 1.0f);
-            AssertCorridorChordAngle("C_J4B_RB1", 65.10f, 1.0f);
-            AssertCorridorChordAngle("C_J4B_JT2", -78.69f, 1.0f);
-
-            // Verify incoming/outgoing lane tangents at J4_B are tilted (not axis-aligned multiples of 90 deg).
-            Assert.AreEqual(6, j4b.incomingLanes.Count, "J4_B must have 6 incoming lanes (2 W, 2 E, 1 N, 1 S).");
-            for (int i = 0; i < j4b.incomingLanes.Count; i++)
-            {
-                LaneSegment lane = j4b.incomingLanes[i];
-                Vector3 t = lane.EndTangent;
-                float angleDeg = Mathf.Atan2(t.z, t.x) * Mathf.Rad2Deg;
-                float distToAxis = DistanceToNearestMultipleOf90(angleDeg);
-                Assert.GreaterOrEqual(
-                    distToAxis,
-                    3.0f,
-                    $"Incoming lane '{lane.laneId}' into J4_B should be angled away from orthogonal axes (angle={angleDeg:F2} deg).");
-            }
+            AssertJunction("J4_A", IntersectionType.FourWay, true, new Vector3(-78f, 0f, -40f), 12.5f);
+            AssertJunction("J4_B", IntersectionType.FourWay, true, new Vector3(0f, 0f, -48f), 12.5f);
+            AssertJunction("J4_C", IntersectionType.FourWay, true, new Vector3(78f, 0f, -40f), 12.5f);
+            AssertJunction("JT_1", IntersectionType.TJunction, true, new Vector3(-74f, 0f, 26f), 10.5f);
+            AssertJunction("JT_2", IntersectionType.TJunction, true, new Vector3(0f, 0f, -94f), 10.5f);
+            AssertJunction("RB_1", IntersectionType.Roundabout, false, new Vector3(0f, 0f, 4f), 17.5f);
         }
 
         [Test]
@@ -76,10 +48,10 @@ namespace SmartCityTraffic.Tests.EditMode
         {
             Assert.AreEqual(4, _graph.gates.Count, "City must contain exactly 4 boundary gates.");
 
-            AssertGate("Gate_W", new Vector3(-146f, 0f, -22f), true, true, "J4_A", 2, 2);
-            AssertGate("Gate_E", new Vector3(146f, 0f, -22f), true, true, "J4_C", 2, 2);
-            AssertGate("Gate_NW", new Vector3(-140f, 0f, 48f), true, false, "JT_1", 1, 0);
-            AssertGate("Gate_N", new Vector3(20f, 0f, 96f), true, true, "RB_1", 1, 1);
+            AssertGate("Gate_W", new Vector3(-146f, 0f, -40f), true, true, "J4_A", 2, 2);
+            AssertGate("Gate_E", new Vector3(146f, 0f, -40f), true, true, "J4_C", 2, 2);
+            AssertGate("Gate_NW", new Vector3(-142f, 0f, 30f), true, false, "JT_1", 1, 0);
+            AssertGate("Gate_N", new Vector3(0f, 0f, 84f), true, true, "RB_1", 1, 1);
         }
 
         [Test]

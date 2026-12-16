@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using Unity.Scripting.LifecycleManagement;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -7,6 +8,7 @@ using SmartCityTraffic.RoadNetwork;
 
 namespace SmartCityTraffic.Editor
 {
+    [NoAutoStaticsCleanup]
     public static class ProceduralStreetscapeMeshBuilder
     {
         public const float CurbWidth = 0.25f;
@@ -130,6 +132,15 @@ namespace SmartCityTraffic.Editor
             public Vector3 leadingCorner;  // -right (larger angle)
         }
 
+        private enum UrbanLotType
+        {
+            TallTower,
+            ParkingLot,
+            RetailShop,
+            SportsGround,
+            ParkPlaza
+        }
+
         private struct BuildingFootprint
         {
             public Vector2 center;
@@ -137,6 +148,8 @@ namespace SmartCityTraffic.Editor
             public float height;
             public int matIndex;
             public bool hasUpperTier;
+            public UrbanLotType lotType;
+            public float yawDegrees;
         }
 
         private struct ClearanceSample
@@ -157,6 +170,7 @@ namespace SmartCityTraffic.Editor
             }
 
             ClearChildren(root);
+            ActiveDrivewayCutouts.Clear();
 
             MeshBuilderBuffer groundBuf = new MeshBuilderBuffer("Mesh_DistrictGround");
             MeshBuilderBuffer asphaltBuf = new MeshBuilderBuffer("Mesh_AsphaltNetwork");
@@ -166,14 +180,35 @@ namespace SmartCityTraffic.Editor
             MeshBuilderBuffer markWhiteBuf = new MeshBuilderBuffer("Mesh_Markings_White");
             MeshBuilderBuffer markYellowBuf = new MeshBuilderBuffer("Mesh_Markings_Yellow");
 
+            // 0. Plan 3-4 large, 100%-connected parking lots first so road curbs/sidewalks have exact driveway cutouts
+            List<ClearanceSample> preRoadClearances = BuildRoadClearanceSamples(graph);
+            List<PlannedParkingLot> plannedParkingLots = PlanConnectedParkingLots(graph, preRoadClearances);
+            for (int p = 0; p < plannedParkingLots.Count; p++)
+            {
+                PlannedParkingLot pl = plannedParkingLots[p];
+                ActiveDrivewayCutouts.Add(new DrivewayCutoutInfo
+                {
+                    roadEdgePoint = pl.roadEdgePoint,
+                    lotMouthPoint = pl.lotMouthPoint,
+                    roadTangent = pl.laneTangent,
+                    outwardNormal = pl.outwardNormal,
+                    drivewayHalfW = 2.15f,
+                    filletRadius = 1.85f,
+                    apronSpan = pl.apronSpan
+                });
+            }
+
             // 1. District ground plane (Y = -0.05)
             AddFlatGroundQuad(groundBuf, -210f, 210f, -140f, 150f, GroundY);
 
-            // 2. Corridors: asphalt, curbs, sidewalks, lane markings
+            // 2. Corridors: asphalt, curbs, sidewalks (with clean driveway curb cuts), lane markings
             BuildCorridorGeometry(graph, asphaltBuf, curbBuf, sidewalkBuf, markWhiteBuf, markYellowBuf);
 
             // 3. Intersections & Roundabout RB_1: asphalt decks, curb returns, roundabout island, crosswalks, arrows
             BuildIntersectionAndRoundaboutGeometry(graph, asphaltBuf, curbBuf, sidewalkBuf, grassBuf, markWhiteBuf);
+
+            // 3b. Smooth cubic-Bezier parking driveways, flush road-level tarmac, curved curbs & pavements
+            BuildConnectedParkingDrivewayMeshes(plannedParkingLots, asphaltBuf, curbBuf, sidewalkBuf, markWhiteBuf);
 
             // 4. Persist all procedural meshes into SmartCity_Meshes.asset
             List<Mesh> persistedMeshes = new List<Mesh>(8);
@@ -201,7 +236,8 @@ namespace SmartCityTraffic.Editor
 
             PlaceRoundaboutIslandProps(graph, assets, propsRoot);
             PlaceStreetLightsAndSignsAndFurniture(graph, assets, propsRoot);
-            PlaceUrbanBuildings(graph, assets, buildingsRoot);
+            PlaceUrbanBuildings(graph, assets, buildingsRoot, plannedParkingLots);
+            ActiveDrivewayCutouts.Clear();
         }
 
         private static void BuildCorridorGeometry(
@@ -239,10 +275,10 @@ namespace SmartCityTraffic.Editor
                 AppendCurbAndSidewalkStrip(curbBuf, sidewalkBuf, basePts, halfW, true);
                 AppendCurbAndSidewalkStrip(curbBuf, sidewalkBuf, basePts, halfW, false);
 
-                // Solid white edge lines
+                // Solid white edge lines (cut cleanly at parking driveway mouths)
                 float edgeCenter = halfW - 0.18f;
-                AppendHorizontalRibbon(markWhiteBuf, basePts, edgeCenter - 0.07f, edgeCenter + 0.07f, MarkingY, 1f);
-                AppendHorizontalRibbon(markWhiteBuf, basePts, -edgeCenter - 0.07f, -edgeCenter + 0.07f, MarkingY, 1f);
+                AppendHorizontalRibbon(markWhiteBuf, basePts, edgeCenter - 0.07f, edgeCenter + 0.07f, MarkingY, 1f, respectDrivewayCutouts: true);
+                AppendHorizontalRibbon(markWhiteBuf, basePts, -edgeCenter - 0.07f, -edgeCenter + 0.07f, MarkingY, 1f, respectDrivewayCutouts: true);
 
                 if (!cor.isOneWay)
                 {
@@ -256,6 +292,9 @@ namespace SmartCityTraffic.Editor
                         AppendDashedLine(markWhiteBuf, basePts, cor.laneWidth, 0.14f, 3.0f, 4.5f, MarkingY);
                         AppendDashedLine(markWhiteBuf, basePts, -cor.laneWidth, 0.14f, 3.0f, 4.5f, MarkingY);
                     }
+
+                    // Clean mid-block directional traffic flow arrows on both directions
+                    PlaceCorridorFlowArrows(markWhiteBuf, cor);
                 }
                 else
                 {
@@ -541,34 +580,68 @@ namespace SmartCityTraffic.Editor
             }
         }
 
+        private static void PlaceCorridorFlowArrows(MeshBuilderBuffer markWhiteBuf, CorridorSegmentData cor)
+        {
+            float y = MarkingY + 0.001f;
+            PlaceLaneFlowArrows(markWhiteBuf, cor.forwardLanes, 32.0f, 0, 2, y);
+            PlaceLaneFlowArrows(markWhiteBuf, cor.reverseLanes, 32.0f, 0, 2, y);
+        }
+
         private static void PlaceOneWaySurfaceArrows(MeshBuilderBuffer markWhiteBuf, CorridorSegmentData cor)
         {
-            if (cor.forwardLanes == null)
+            float y = MarkingY + 0.001f;
+            PlaceLaneFlowArrows(markWhiteBuf, cor.forwardLanes, 24.0f, 1, 4, y);
+        }
+
+        private static void PlaceLaneFlowArrows(
+            MeshBuilderBuffer markWhiteBuf,
+            List<LaneSegment> lanes,
+            float spacingMeters,
+            int minArrows,
+            int maxArrows,
+            float y)
+        {
+            if (lanes == null)
             {
                 return;
             }
 
-            float y = MarkingY + 0.001f;
-            for (int l = 0; l < cor.forwardLanes.Count; l++)
+            for (int l = 0; l < lanes.Count; l++)
             {
-                LaneSegment lane = cor.forwardLanes[l];
-                if (lane == null || lane.TotalLength < 12.0f)
+                LaneSegment lane = lanes[l];
+                if (lane == null)
                 {
                     continue;
                 }
 
-                int arrowCount = Mathf.Clamp(Mathf.FloorToInt(lane.TotalLength / 18.0f), 2, 6);
+                // Reserve a strict 20.5 m clear zone before the stop bar so mid-block flow arrows
+                // NEVER overlap the junction approach turn arrow placed at TotalLength - 10.5 m.
+                float minDist = 9.0f;
+                float maxDist = lane.TotalLength - 20.5f;
+                float usableSpan = maxDist - minDist;
+                if (usableSpan < 6.0f)
+                {
+                    continue;
+                }
+
+                int maxBySpacing = Mathf.Max(1, Mathf.FloorToInt(usableSpan / Mathf.Max(14.0f, spacingMeters)) + 1);
+                int arrowCount = Mathf.Clamp(Mathf.Min(maxBySpacing, Mathf.FloorToInt(usableSpan / spacingMeters) + 1), minArrows, maxArrows);
+                if (arrowCount <= 0)
+                {
+                    continue;
+                }
+
                 for (int k = 0; k < arrowCount; k++)
                 {
                     float frac = (k + 0.5f) / arrowCount;
-                    float dist = Mathf.Lerp(7.0f, Mathf.Max(7.0f, lane.TotalLength - 14.0f), frac);
+                    float dist = Mathf.Lerp(minDist, maxDist, frac);
                     lane.SampleAtDistance(dist, out Vector3 pos, out Vector3 tan);
                     tan = FlatNormalized(tan);
                     Vector3 right = new Vector3(tan.z, 0f, -tan.x);
 
-                    // Sleek elongated 3.4 m MUTCD one-way lane arrow (shaft 0.32 m wide, notched chevron head)
-                    AddArrowQuad(markWhiteBuf, pos, tan, right, -0.16f, 0.16f, -1.70f, 0.48f, y);
-                    AddStraightArrowHead(markWhiteBuf, pos, tan, right, 1.70f, 0.20f, 0.48f, 0.64f, 0.16f, y);
+                    // Sleek elongated directional flow arrow (tapered chevron head + clean shaft)
+                    AddArrowQuad(markWhiteBuf, pos, tan, right, -0.13f, 0.13f, -1.45f, 0.38f, y);
+                    AddStraightArrowHead(markWhiteBuf, pos, tan, right, 1.55f, 0.18f, 0.38f, 0.54f, 0.13f, y);
                 }
             }
         }
@@ -665,25 +738,26 @@ namespace SmartCityTraffic.Editor
             float sideSign,
             float y)
         {
-            Vector2 b0 = new Vector2(0f, -0.50f);
-            Vector2 b1 = new Vector2(sideSign * 0.34f, 0.00f);
-            Vector2 b2 = new Vector2(sideSign * 0.82f, 0.35f);
-            Vector2 tip2D = new Vector2(sideSign * 1.25f, 0.62f);
+            // Clean lower-stem branch that curves neatly outward without touching the straight arrowhead
+            Vector2 b0 = new Vector2(0f, -0.78f);
+            Vector2 b1 = new Vector2(sideSign * 0.38f, -0.42f);
+            Vector2 b2 = new Vector2(sideSign * 0.78f, -0.18f);
+            Vector2 tip2D = new Vector2(sideSign * 1.24f, -0.02f);
 
             Vector2 headDir = (tip2D - b2).normalized;
             Vector2 b3 = b2 + headDir * 0.06f;
 
             Vector2[] spine = { b0, b1, b2, b3 };
-            AddMiteredRibbon2D(buf, center, fwd, right, spine, 0.12f, y);
+            AddMiteredRibbon2D(buf, center, fwd, right, spine, 0.11f, y);
 
             Vector2 upperPerp = new Vector2(-sideSign * Mathf.Abs(headDir.y), Mathf.Abs(headDir.x));
-            Vector2 wingBackCenter = b3 - headDir * 0.14f;
+            Vector2 wingBackCenter = b3 - headDir * 0.12f;
 
             Vector3 tip = ArrowPt(center, fwd, right, tip2D.x, tip2D.y, y);
-            Vector2 uw = wingBackCenter + upperPerp * 0.40f;
-            Vector2 lw = wingBackCenter - upperPerp * 0.40f;
-            Vector2 ui = b3 + upperPerp * 0.12f;
-            Vector2 li = b3 - upperPerp * 0.12f;
+            Vector2 uw = wingBackCenter + upperPerp * 0.34f;
+            Vector2 lw = wingBackCenter - upperPerp * 0.34f;
+            Vector2 ui = b3 + upperPerp * 0.11f;
+            Vector2 li = b3 - upperPerp * 0.11f;
 
             Vector3 upperWing = ArrowPt(center, fwd, right, uw.x, uw.y, y);
             Vector3 lowerWing = ArrowPt(center, fwd, right, lw.x, lw.y, y);
@@ -896,15 +970,55 @@ namespace SmartCityTraffic.Editor
             }
 
             Vector3 c = rb.centerPosition;
-            for (int i = 0; i < 4; i++)
-            {
-                float ang = (i * 90f + 45f) * Mathf.Deg2Rad;
-                Vector3 treePos = new Vector3(c.x + 5.8f * Mathf.Cos(ang), 0.22f, c.z + 5.8f * Mathf.Sin(ang));
-                InstantiateProp(assets.treePrefab, propsRoot, $"RB1_Tree_{i}", treePos, Quaternion.Euler(0f, i * 73f, 0f), Vector3.one * 0.95f);
 
-                float pAng = (i * 90f) * Mathf.Deg2Rad;
-                Vector3 planterPos = new Vector3(c.x + 4.3f * Mathf.Cos(pAng), 0.22f, c.z + 4.3f * Mathf.Sin(pAng));
-                InstantiateProp(assets.planterPrefab, propsRoot, $"RB1_Planter_{i}", planterPos, Quaternion.Euler(0f, i * 90f, 0f), Vector3.one);
+            // Grand Central Smart City Landmark Plaza (tiered pedestal + fountain basin + sculptural spire)
+            GameObject monumentRoot = new GameObject("RB1_CentralLandmark");
+            monumentRoot.transform.SetParent(propsRoot, false);
+            monumentRoot.transform.position = new Vector3(c.x, 0.24f, c.z);
+
+            CreateVisualPrimitive("PlazaStepBase", PrimitiveType.Cylinder, monumentRoot.transform,
+                new Vector3(0f, 0.14f, 0f), new Vector3(5.6f, 0.14f, 5.6f), assets.curb);
+            CreateVisualPrimitive("FountainRim", PrimitiveType.Cylinder, monumentRoot.transform,
+                new Vector3(0f, 0.36f, 0f), new Vector3(4.2f, 0.22f, 4.2f), assets.buildingTrim);
+            CreateVisualPrimitive("FountainWater", PrimitiveType.Cylinder, monumentRoot.transform,
+                new Vector3(0f, 0.44f, 0f), new Vector3(3.7f, 0.08f, 3.7f), assets.waterSurface, false);
+            CreateVisualPrimitive("PedestalCore", PrimitiveType.Cylinder, monumentRoot.transform,
+                new Vector3(0f, 0.95f, 0f), new Vector3(1.55f, 0.65f, 1.55f), assets.buildingTrim);
+            CreateVisualPrimitive("ObeliskShaft", PrimitiveType.Cube, monumentRoot.transform,
+                new Vector3(0f, 3.45f, 0f), new Vector3(0.72f, 4.2f, 0.72f), assets.buildingFacades[0]);
+            CreateVisualPrimitive("ObeliskAccentBand", PrimitiveType.Cube, monumentRoot.transform,
+                new Vector3(0f, 4.6f, 0f), new Vector3(0.86f, 0.28f, 0.86f), assets.buildingWindow, false);
+            CreateVisualPrimitive("ObeliskSpire", PrimitiveType.Cylinder, monumentRoot.transform,
+                new Vector3(0f, 6.2f, 0f), new Vector3(0.16f, 1.15f, 0.16f), assets.buildingTrim);
+            CreateVisualPrimitive("SpireCrownOrb", PrimitiveType.Sphere, monumentRoot.transform,
+                new Vector3(0f, 7.45f, 0f), new Vector3(0.55f, 0.55f, 0.55f), assets.buildingWindow, false);
+
+            // 8 lush ornamental trees around the grass ring
+            for (int i = 0; i < 8; i++)
+            {
+                float ang = (i * 45f + 22.5f) * Mathf.Deg2Rad;
+                float r = (i % 2 == 0) ? 7.2f : 6.2f;
+                float scale = (i % 2 == 0) ? 1.05f : 0.85f;
+                Vector3 treePos = new Vector3(c.x + r * Mathf.Cos(ang), 0.22f, c.z + r * Mathf.Sin(ang));
+                InstantiateProp(assets.treePrefab, propsRoot, $"RB1_Tree_{i}", treePos, Quaternion.Euler(0f, i * 53f, 0f), Vector3.one * scale);
+            }
+
+            // 8 flower planters + 4 plaza benches + 4 ornamental plaza lights
+            for (int i = 0; i < 8; i++)
+            {
+                float pAng = (i * 45f) * Mathf.Deg2Rad;
+                Vector3 planterPos = new Vector3(c.x + 4.8f * Mathf.Cos(pAng), 0.22f, c.z + 4.8f * Mathf.Sin(pAng));
+                InstantiateProp(assets.planterPrefab, propsRoot, $"RB1_Planter_{i}", planterPos, Quaternion.Euler(0f, i * 45f, 0f), Vector3.one);
+
+                if (i % 2 == 0)
+                {
+                    Vector3 radialOut = new Vector3(Mathf.Cos(pAng), 0f, Mathf.Sin(pAng));
+                    Vector3 benchPos = new Vector3(c.x + 3.4f * radialOut.x, 0.24f, c.z + 3.4f * radialOut.z);
+                    InstantiateProp(assets.streetBenchPrefab, propsRoot, $"RB1_Bench_{i / 2}", benchPos, Quaternion.LookRotation(radialOut, Vector3.up), Vector3.one);
+
+                    Vector3 lampPos = new Vector3(c.x + 8.3f * radialOut.x, 0.22f, c.z + 8.3f * radialOut.z);
+                    InstantiateProp(assets.streetLightPrefab, propsRoot, $"RB1_Lamp_{i / 2}", lampPos, Quaternion.LookRotation(new Vector3(-radialOut.z, 0f, radialOut.x), Vector3.up), Vector3.one * 0.90f);
+                }
             }
         }
 
@@ -921,6 +1035,8 @@ namespace SmartCityTraffic.Editor
             int lightCounter = 0;
             int treeCounter = 0;
             int benchCounter = 0;
+            int planterCounter = 0;
+            int shelterCounter = 0;
 
             for (int c = 0; c < graph.corridors.Count; c++)
             {
@@ -941,13 +1057,13 @@ namespace SmartCityTraffic.Editor
 
                 float halfW = cor.roadWidth * 0.5f;
                 float curbPropOffset = halfW + CurbWidth + 0.65f;
-                float outerSidewalkOffset = halfW + CurbWidth + SidewalkWidth - 0.55f;
+                float outerSidewalkOffset = halfW + CurbWidth + SidewalkWidth - 0.50f;
 
-                // Streetlights every ~24 m along alternating or right sidewalk
-                int lightCount = Mathf.Max(1, Mathf.FloorToInt((totalLen - 14f) / 24.0f));
+                // Streetlights every ~20 m along corridors + richer sidewalk trees, planters & benches
+                int lightCount = Mathf.Max(2, Mathf.FloorToInt((totalLen - 10f) / 20.0f));
                 for (int i = 0; i < lightCount; i++)
                 {
-                    float dist = Mathf.Lerp(9.0f, totalLen - 9.0f, lightCount == 1 ? 0.5f : (float)i / (lightCount - 1));
+                    float dist = Mathf.Lerp(8.0f, totalLen - 8.0f, lightCount == 1 ? 0.5f : (float)i / (lightCount - 1));
                     RoadSplineUtility.SampleAtDistance(cor.trimmedCenterlinePoints, cumLens, dist, out Vector3 pos, out Vector3 tan, tangents);
                     tan = FlatNormalized(tan);
                     Vector3 right = new Vector3(tan.z, 0f, -tan.x);
@@ -957,34 +1073,57 @@ namespace SmartCityTraffic.Editor
                     Vector3 lightPos = pos + right * (sideSign * curbPropOffset);
                     lightPos.y = SidewalkHeight;
 
-                    if (IsNearAnyIntersection(graph, lightPos, 4.0f))
+                    if (IsNearAnyIntersection(graph, lightPos, 3.8f) || IsNearAnyDriveway(lightPos, 2.2f))
                     {
                         continue;
                     }
 
-                    // StreetLight arm extends along -X in prefab local space, so +Z aligns with tan (right side) or -tan (left side)
                     Quaternion rot = Quaternion.LookRotation(rightSide ? tan : -tan, Vector3.up);
                     InstantiateProp(assets.streetLightPrefab, propsRoot, $"StreetLight_{lightCounter++:D3}", lightPos, rot, Vector3.one);
 
-                    // Occasional sidewalk tree or bench on wider outer sidewalk
-                    if (i % 2 == 1 && totalLen > 32f)
+                    // Sidewalk trees on opposite sidewalk for lush avenues
+                    Vector3 treePos = pos - right * (sideSign * outerSidewalkOffset);
+                    treePos.y = SidewalkHeight;
+                    if (!IsNearAnyIntersection(graph, treePos, 5.5f) && !IsInsideAnyRoadClearance(graph, treePos, 1.8f, cor.corridorId) && !IsNearAnyDriveway(treePos, 2.2f))
                     {
-                        Vector3 treePos = pos - right * (sideSign * outerSidewalkOffset);
-                        treePos.y = SidewalkHeight;
-                        if (!IsNearAnyIntersection(graph, treePos, 6.0f) && !IsInsideAnyRoadClearance(graph, treePos, 2.0f, cor.corridorId))
+                        float tScale = 0.84f + (treeCounter % 3) * 0.10f;
+                        InstantiateProp(assets.treePrefab, propsRoot, $"SidewalkTree_{treeCounter++:D3}", treePos, Quaternion.Euler(0f, treeCounter * 47f, 0f), Vector3.one * tScale);
+                    }
+
+                    // Alternating planters & benches along sidewalks
+                    if (i % 2 == 0 && totalLen > 28f)
+                    {
+                        Vector3 planterPos = pos + right * (sideSign * (halfW + CurbWidth + 1.45f)) + tan * 3.2f;
+                        planterPos.y = SidewalkHeight;
+                        if (!IsNearAnyIntersection(graph, planterPos, 6.0f) && !IsInsideAnyRoadClearance(graph, planterPos, 1.8f, cor.corridorId) && !IsNearAnyDriveway(planterPos, 2.2f))
                         {
-                            InstantiateProp(assets.treePrefab, propsRoot, $"SidewalkTree_{treeCounter++:D3}", treePos, Quaternion.Euler(0f, treeCounter * 47f, 0f), Vector3.one * 0.88f);
+                            InstantiateProp(assets.planterPrefab, propsRoot, $"SidewalkPlanter_{planterCounter++:D3}", planterPos, Quaternion.LookRotation(tan, Vector3.up), Vector3.one * 0.85f);
                         }
                     }
-                    else if (i == 0 && totalLen > 35f)
+                    else if (totalLen > 32f)
                     {
-                        Vector3 benchPos = pos - right * (sideSign * (halfW + CurbWidth + 1.45f));
+                        Vector3 benchPos = pos - right * (sideSign * (halfW + CurbWidth + 1.45f)) - tan * 3.0f;
                         benchPos.y = SidewalkHeight;
-                        if (!IsNearAnyIntersection(graph, benchPos, 7.0f) && !IsInsideAnyRoadClearance(graph, benchPos, 2.0f, cor.corridorId))
+                        if (!IsNearAnyIntersection(graph, benchPos, 6.5f) && !IsInsideAnyRoadClearance(graph, benchPos, 1.8f, cor.corridorId) && !IsNearAnyDriveway(benchPos, 2.2f))
                         {
-                            Quaternion benchRot = Quaternion.LookRotation(rightSide ? -right : right, Vector3.up);
+                            Quaternion benchRot = Quaternion.LookRotation(rightSide ? right : -right, Vector3.up);
                             InstantiateProp(assets.streetBenchPrefab, propsRoot, $"Bench_{benchCounter++:D2}", benchPos, benchRot, Vector3.one);
                         }
+                    }
+                }
+
+                // Modern glass transit bus shelters along wide 2-lane arterials
+                if (!cor.isOneWay && cor.lanesPerDirection >= 2 && totalLen >= 34f)
+                {
+                    float midDist = totalLen * 0.5f;
+                    RoadSplineUtility.SampleAtDistance(cor.trimmedCenterlinePoints, cumLens, midDist, out Vector3 midPos, out Vector3 midTan, tangents);
+                    midTan = FlatNormalized(midTan);
+                    Vector3 midRight = new Vector3(midTan.z, 0f, -midTan.x);
+                    Vector3 shelterPos = midPos + midRight * (halfW + CurbWidth + 1.35f);
+                    shelterPos.y = SidewalkHeight;
+                    if (!IsNearAnyIntersection(graph, shelterPos, 7.0f) && !IsInsideAnyRoadClearance(graph, shelterPos, 1.6f, cor.corridorId) && !IsNearAnyDriveway(shelterPos, 2.6f))
+                    {
+                        CreateBusShelter($"BusShelter_{shelterCounter++:D2}", propsRoot, shelterPos, Quaternion.LookRotation(-midRight, Vector3.up), assets);
                     }
                 }
 
@@ -1000,9 +1139,11 @@ namespace SmartCityTraffic.Editor
                         Vector3 right = new Vector3(tan.z, 0f, -tan.x);
                         Vector3 signPos = pos + right * (halfW + CurbWidth + 0.55f);
                         signPos.y = SidewalkHeight;
-                        // Plate arrow points +X in texture when facing -Z; align plate along road tangent so arrow points along `tan`!
-                        Quaternion signRot = Quaternion.LookRotation(-right, Vector3.up);
-                        InstantiateProp(assets.roadSignOneWayPrefab, propsRoot, $"Sign_OneWay_{cor.corridorId}_{s}", signPos, signRot, Vector3.one);
+                        if (!IsNearAnyDriveway(signPos, 2.2f))
+                        {
+                            Quaternion signRot = Quaternion.LookRotation(-right, Vector3.up);
+                            InstantiateProp(assets.roadSignOneWayPrefab, propsRoot, $"Sign_OneWay_{cor.corridorId}_{s}", signPos, signRot, Vector3.one);
+                        }
                     }
                 }
             }
@@ -1022,7 +1163,8 @@ namespace SmartCityTraffic.Editor
                     Vector3 endPos = lane.EndPoint;
                     Vector3 endTan = FlatNormalized(lane.EndTangent);
                     Vector3 right = new Vector3(endTan.z, 0f, -endTan.x);
-                    Vector3 signPos = endPos - endTan * 2.2f + right * (lane.laneWidth * 0.5f + CurbWidth + 0.55f);
+                    // Place yield sign on the left sidewalk for Indian LHT
+                    Vector3 signPos = endPos - endTan * 2.2f - right * (lane.laneWidth * 0.5f + CurbWidth + 0.55f);
                     signPos.y = SidewalkHeight;
                     Quaternion signRot = Quaternion.LookRotation(endTan, Vector3.up);
                     InstantiateProp(assets.roadSignYieldPrefab, propsRoot, $"Sign_Yield_{lane.laneId}", signPos, signRot, Vector3.one);
@@ -1030,55 +1172,389 @@ namespace SmartCityTraffic.Editor
             }
         }
 
+        private static void CreateBusShelter(
+            string objName,
+            Transform parent,
+            Vector3 pos,
+            Quaternion rot,
+            SmartCityAssetBundle assets)
+        {
+            GameObject root = new GameObject(objName);
+            root.transform.SetParent(parent, false);
+            root.transform.position = pos;
+            root.transform.rotation = rot;
+
+            // Steel frame posts + tinted glass back + sleek cantilevered canopy + bench
+            CreateVisualPrimitive("Post_L", PrimitiveType.Cube, root.transform, new Vector3(-1.45f, 1.25f, -0.45f), new Vector3(0.10f, 2.5f, 0.10f), assets.buildingTrim);
+            CreateVisualPrimitive("Post_R", PrimitiveType.Cube, root.transform, new Vector3(1.45f, 1.25f, -0.45f), new Vector3(0.10f, 2.5f, 0.10f), assets.buildingTrim);
+            CreateVisualPrimitive("BackGlass", PrimitiveType.Cube, root.transform, new Vector3(0f, 1.25f, -0.45f), new Vector3(2.85f, 2.0f, 0.06f), assets.buildingWindow, false);
+            CreateVisualPrimitive("CanopyRoof", PrimitiveType.Cube, root.transform, new Vector3(0f, 2.52f, 0.15f), new Vector3(3.35f, 0.12f, 1.45f), assets.buildingTrim);
+            CreateVisualPrimitive("TransitSeat", PrimitiveType.Cube, root.transform, new Vector3(0f, 0.48f, -0.15f), new Vector3(2.2f, 0.10f, 0.42f), assets.curb);
+        }
+
         private static void PlaceUrbanBuildings(
             RoadGraph graph,
             SmartCityAssetBundle assets,
-            Transform buildingsRoot)
+            Transform buildingsRoot,
+            List<PlannedParkingLot> plannedParkingLots)
         {
             List<ClearanceSample> roadClearances = BuildRoadClearanceSamples(graph);
-            List<BuildingFootprint> placed = new List<BuildingFootprint>(64);
-            System.Random rng = new System.Random(1337);
+            List<BuildingFootprint> placed = new List<BuildingFootprint>(200);
+            System.Random rng = new System.Random(2026);
 
-            // Deterministic candidate grid across city blocks + targeted perimeter blocks
-            List<Vector2> candidateCenters = new List<Vector2>(160);
-            for (float x = -132f; x <= 132f; x += 14f)
+            Transform towersRoot = CreateContainer("TowersAndOffices", buildingsRoot);
+            Transform shopsRoot = CreateContainer("RetailShopsAndCafes", buildingsRoot);
+            Transform parkingRoot = CreateContainer("ParkingLots", buildingsRoot);
+            Transform groundsRoot = CreateContainer("SportsGrounds", buildingsRoot);
+            Transform parksRoot = CreateContainer("ParksAndPlazas", buildingsRoot);
+
+            int towerCount = 0;
+            int shopCount = 0;
+            int parkingCount = 0;
+            int sportsCount = 0;
+            int parkCount = 0;
+
+            // Pass 0: Place the 3-4 large, 100%-connected parking lots first and reserve generous clearance
+            // along every driveway, road mouth, and entry/exit curve so NO building or infill ever blocks them.
+            if (plannedParkingLots != null)
             {
-                for (float z = -80f; z <= 88f; z += 14f)
+                for (int p = 0; p < plannedParkingLots.Count; p++)
                 {
-                    float jx = x + (float)(rng.NextDouble() * 4.0 - 2.0);
-                    float jz = z + (float)(rng.NextDouble() * 4.0 - 2.0);
-                    candidateCenters.Add(new Vector2(jx, jz));
+                    PlannedParkingLot plan = plannedParkingLots[p];
+                    placed.Add(plan.footprint);
+
+                    roadClearances.Add(new ClearanceSample
+                    {
+                        pos = new Vector2(plan.roadEdgePoint.x, plan.roadEdgePoint.z),
+                        minClearRadius = 6.8f
+                    });
+                    roadClearances.Add(new ClearanceSample
+                    {
+                        pos = new Vector2(plan.lotMouthPoint.x, plan.lotMouthPoint.z),
+                        minClearRadius = 6.5f
+                    });
+
+                    if (plan.apronCurvePoints != null)
+                    {
+                        for (int k = 0; k < plan.apronCurvePoints.Length; k++)
+                        {
+                            roadClearances.Add(new ClearanceSample
+                            {
+                                pos = new Vector2(plan.apronCurvePoints[k].x, plan.apronCurvePoints[k].z),
+                                minClearRadius = 6.8f
+                            });
+                        }
+                    }
+
+                    if (plan.entryCurvePoints != null)
+                    {
+                        for (int k = 0; k < plan.entryCurvePoints.Count; k++)
+                        {
+                            roadClearances.Add(new ClearanceSample
+                            {
+                                pos = new Vector2(plan.entryCurvePoints[k].x, plan.entryCurvePoints[k].z),
+                                minClearRadius = 5.6f
+                            });
+                        }
+                    }
+
+                    if (plan.exitCurvePoints != null)
+                    {
+                        for (int k = 0; k < plan.exitCurvePoints.Count; k++)
+                        {
+                            roadClearances.Add(new ClearanceSample
+                            {
+                                pos = new Vector2(plan.exitCurvePoints[k].x, plan.exitCurvePoints[k].z),
+                                minClearRadius = 5.6f
+                            });
+                        }
+                    }
+
+                    CreatePlannedParkingLotGameObject($"CityParkingLot_{parkingCount++:D2}", parkingRoot, plan, assets, rng);
                 }
             }
 
-            int buildingIndex = 0;
-            for (int i = 0; i < candidateCenters.Count; i++)
+            // Pass 1: Curated Civic Parks & Sports Grounds right beside roads (max 3 parks + 2 sports grounds, no patchy clutter)
+            Vector2[] recreationSeeds =
             {
-                Vector2 center = candidateCenters[i];
-                float halfW = (float)(4.2 + rng.NextDouble() * 4.6); // 8.4..17.6 m full width
-                float halfD = (float)(4.2 + rng.NextDouble() * 4.6);
+                new Vector2(-42f, 52f),
+                new Vector2(44f, 54f),
+                new Vector2(-44f, -66f),
+                new Vector2(44f, -66f),
+                new Vector2(0f, 62f)
+            };
 
-                if (!CanPlaceBuilding(center, halfW, halfD, graph, roadClearances, placed))
+            for (int i = 0; i < recreationSeeds.Length; i++)
+            {
+                Vector2 seed = recreationSeeds[i];
+                bool makeSports = (i % 2 == 0) && sportsCount < 2;
+                if (!makeSports && parkCount >= 3)
                 {
                     continue;
                 }
 
-                float height = (float)(9.0 + rng.NextDouble() * 24.0); // 9..33 m (SPEC [8, 34] m)
-                int matIdx = rng.Next(assets.buildingFacades.Length);
-                bool hasUpper = height > 17.0f && rng.NextDouble() > 0.35;
+                float halfW = makeSports ? 7.8f : 7.6f;
+                float halfD = makeSports ? 5.6f : 6.6f;
+
+                if (!TryFindOpenLotNear(seed, halfW, halfD, 14f, roadClearances, placed, 2.4f, out Vector2 lotCenter))
+                {
+                    continue;
+                }
+
+                if (GetDistanceToNearestRoadEdge(lotCenter, roadClearances) > 22f)
+                {
+                    continue;
+                }
 
                 BuildingFootprint fp = new BuildingFootprint
                 {
-                    center = center,
+                    center = lotCenter,
                     halfSize = new Vector2(halfW, halfD),
-                    height = height,
-                    matIndex = matIdx,
-                    hasUpperTier = hasUpper
+                    height = 0f,
+                    matIndex = i,
+                    hasUpperTier = false,
+                    lotType = makeSports ? UrbanLotType.SportsGround : UrbanLotType.ParkPlaza,
+                    yawDegrees = GetCardinalYawTowardRoad(lotCenter, roadClearances)
                 };
                 placed.Add(fp);
 
-                CreateBuildingGameObject($"Building_{buildingIndex++:D3}", buildingsRoot, fp, assets);
+                if (makeSports)
+                {
+                    CreateSportsGroundGameObject($"SportsGround_{sportsCount++:D2}", groundsRoot, fp, assets);
+                }
+                else
+                {
+                    CreateParkPlazaGameObject($"ParkPlaza_{parkCount++:D2}", parksRoot, fp, assets, rng);
+                }
             }
+
+            // Pass 2: Road-Frontage Skyline Only — zero landlocked buildings/houses far from roads
+            List<Vector2> candidateCenters = new List<Vector2>(280);
+            for (float x = -132f; x <= 132f; x += 15.0f)
+            {
+                for (float z = -92f; z <= 88f; z += 15.0f)
+                {
+                    float jx = x + (float)(rng.NextDouble() * 2.4 - 1.2);
+                    float jz = z + (float)(rng.NextDouble() * 2.4 - 1.2);
+                    candidateCenters.Add(new Vector2(jx, jz));
+                }
+            }
+
+            // Sort closer-to-center candidates first so downtown road-frontage towers get prime spots
+            candidateCenters.Sort((a, b) => a.sqrMagnitude.CompareTo(b.sqrMagnitude));
+
+            const int maxTowers = 30;
+            const int maxShops = 10;
+
+            for (int i = 0; i < candidateCenters.Count; i++)
+            {
+                if (towerCount >= maxTowers && shopCount >= maxShops)
+                {
+                    break;
+                }
+
+                Vector2 center = candidateCenters[i];
+
+                // Strict road frontage check: only place buildings/shops directly accessible from a road
+                float roadEdgeDist = GetDistanceToNearestRoadEdge(center, roadClearances);
+                if (roadEdgeDist > 12.5f)
+                {
+                    continue;
+                }
+
+                float distFromCore = Vector2.Distance(center, new Vector2(0f, 4f));
+                double roll = rng.NextDouble();
+
+                UrbanLotType chosenType;
+                if (shopCount < maxShops && roll < 0.24)
+                {
+                    chosenType = UrbanLotType.RetailShop;
+                }
+                else if (towerCount < maxTowers)
+                {
+                    chosenType = UrbanLotType.TallTower;
+                }
+                else
+                {
+                    continue;
+                }
+
+                float halfW;
+                float halfD;
+                if (chosenType == UrbanLotType.TallTower)
+                {
+                    halfW = (float)(4.8 + rng.NextDouble() * 3.0);
+                    halfD = (float)(4.8 + rng.NextDouble() * 3.0);
+                }
+                else
+                {
+                    halfW = (float)(3.8 + rng.NextDouble() * 2.0);
+                    halfD = (float)(3.6 + rng.NextDouble() * 1.8);
+                }
+
+                if (!CanPlaceBuilding(center, halfW, halfD, roadClearances, placed, 2.4f))
+                {
+                    if (chosenType == UrbanLotType.TallTower && shopCount < maxShops)
+                    {
+                        halfW = 3.6f;
+                        halfD = 3.4f;
+                        if (!CanPlaceBuilding(center, halfW, halfD, roadClearances, placed, 2.0f))
+                        {
+                            continue;
+                        }
+                        chosenType = UrbanLotType.RetailShop;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+                }
+
+                float yaw = GetCardinalYawTowardRoad(center, roadClearances);
+                int matIdx = rng.Next(assets.buildingFacades.Length);
+
+                if (chosenType == UrbanLotType.TallTower)
+                {
+                    float minH = distFromCore < 60f ? 16.0f : 12.0f;
+                    float maxH = distFromCore < 60f ? 33.5f : 24.0f;
+                    float height = (float)(minH + rng.NextDouble() * (maxH - minH));
+                    bool hasUpper = height > 17.0f && rng.NextDouble() > 0.30;
+
+                    BuildingFootprint fp = new BuildingFootprint
+                    {
+                        center = center,
+                        halfSize = new Vector2(halfW, halfD),
+                        height = height,
+                        matIndex = matIdx,
+                        hasUpperTier = hasUpper,
+                        lotType = UrbanLotType.TallTower,
+                        yawDegrees = yaw
+                    };
+                    placed.Add(fp);
+                    CreateBuildingGameObject($"Tower_{towerCount++:D3}", towersRoot, fp, assets);
+
+                    // Connected parking lots are curated in Pass 0 (3-4 large lots) so zero disconnected mini-lots spawn.
+                }
+                else if (chosenType == UrbanLotType.RetailShop)
+                {
+                    float shopH = rng.NextDouble() < 0.55
+                        ? (float)(4.4 + rng.NextDouble() * 1.1)   // 1-story shop / cafe
+                        : (float)(6.6 + rng.NextDouble() * 1.4);  // 2-story corner shop
+                    BuildingFootprint fp = new BuildingFootprint
+                    {
+                        center = center,
+                        halfSize = new Vector2(halfW, halfD),
+                        height = shopH,
+                        matIndex = matIdx,
+                        hasUpperTier = false,
+                        lotType = UrbanLotType.RetailShop,
+                        yawDegrees = yaw
+                    };
+                    placed.Add(fp);
+                    CreateRetailShopGameObject($"Shop_{shopCount++:D3}", shopsRoot, fp, assets, rng);
+                }
+                else if (chosenType == UrbanLotType.SportsGround)
+                {
+                    BuildingFootprint fp = new BuildingFootprint
+                    {
+                        center = center,
+                        halfSize = new Vector2(halfW, halfD),
+                        height = 0f,
+                        matIndex = sportsCount,
+                        hasUpperTier = false,
+                        lotType = UrbanLotType.SportsGround,
+                        yawDegrees = yaw
+                    };
+                    placed.Add(fp);
+                    CreateSportsGroundGameObject($"SportsGround_{sportsCount++:D2}", groundsRoot, fp, assets);
+                }
+                else
+                {
+                    BuildingFootprint fp = new BuildingFootprint
+                    {
+                        center = center,
+                        halfSize = new Vector2(halfW, halfD),
+                        height = 0f,
+                        matIndex = parkCount,
+                        hasUpperTier = false,
+                        lotType = UrbanLotType.ParkPlaza,
+                        yawDegrees = yaw
+                    };
+                    placed.Add(fp);
+                    CreateParkPlazaGameObject($"ParkPlaza_{parkCount++:D2}", parksRoot, fp, assets, rng);
+                }
+            }
+
+            // Pass 3: Urban Landscape Infill — fill gaps between buildings, shops & parks with rocks, hedges, planters & benches
+            PlaceUrbanInfillDetails(roadClearances, placed, buildingsRoot, assets, rng);
+        }
+
+        private static bool TryFindOpenLotNear(
+            Vector2 seed,
+            float halfW,
+            float halfD,
+            float searchRadius,
+            List<ClearanceSample> roadClearances,
+            List<BuildingFootprint> placed,
+            float margin,
+            out Vector2 foundCenter)
+        {
+            if (CanPlaceBuilding(seed, halfW, halfD, roadClearances, placed, margin))
+            {
+                foundCenter = seed;
+                return true;
+            }
+
+            for (float r = 4f; r <= searchRadius; r += 4f)
+            {
+                for (int a = 0; a < 8; a++)
+                {
+                    float rad = a * 45f * Mathf.Deg2Rad;
+                    Vector2 probe = seed + new Vector2(Mathf.Cos(rad) * r, Mathf.Sin(rad) * r);
+                    if (CanPlaceBuilding(probe, halfW, halfD, roadClearances, placed, margin))
+                    {
+                        foundCenter = probe;
+                        return true;
+                    }
+                }
+            }
+
+            foundCenter = seed;
+            return false;
+        }
+
+        private static float GetCardinalYawTowardRoad(Vector2 center, List<ClearanceSample> roadClearances)
+        {
+            if (roadClearances == null || roadClearances.Count == 0)
+            {
+                return 0f;
+            }
+
+            float bestDistSq = float.MaxValue;
+            Vector2 bestDelta = Vector2.up;
+            for (int i = 0; i < roadClearances.Count; i++)
+            {
+                Vector2 d = roadClearances[i].pos - center;
+                float sq = d.sqrMagnitude;
+                if (sq < bestDistSq)
+                {
+                    bestDistSq = sq;
+                    bestDelta = d;
+                }
+            }
+
+            if (Mathf.Abs(bestDelta.x) > Mathf.Abs(bestDelta.y))
+            {
+                return bestDelta.x >= 0f ? 90f : 270f;
+            }
+            return bestDelta.y >= 0f ? 0f : 180f;
+        }
+
+        private static void GetOrientedLocalDimensions(BuildingFootprint fp, out float localW, out float localD)
+        {
+            bool rotated90 = Mathf.Abs(Mathf.Repeat(fp.yawDegrees, 180f) - 90f) < 1f;
+            localW = (rotated90 ? fp.halfSize.y : fp.halfSize.x) * 2f;
+            localD = (rotated90 ? fp.halfSize.x : fp.halfSize.y) * 2f;
         }
 
         private static List<ClearanceSample> BuildRoadClearanceSamples(RoadGraph graph)
@@ -1158,13 +1634,13 @@ namespace SmartCityTraffic.Editor
             Vector2 center,
             float halfW,
             float halfD,
-            RoadGraph graph,
             List<ClearanceSample> roadClearances,
-            List<BuildingFootprint> placed)
+            List<BuildingFootprint> placed,
+            float lotMargin)
         {
-            // Keep strictly inside city perimeter
-            if (center.x - halfW < -136f || center.x + halfW > 136f ||
-                center.y - halfD < -82f || center.y + halfD > 92f)
+            // Keep strictly inside expanded city district bounds
+            if (center.x - halfW < -148f || center.x + halfW > 148f ||
+                center.y - halfD < -108f || center.y + halfD > 102f)
             {
                 return false;
             }
@@ -1181,13 +1657,12 @@ namespace SmartCityTraffic.Editor
                 }
             }
 
-            // Neighbor building spacing (2.6 m alley)
-            const float buildingMargin = 2.6f;
+            // Neighbor lot spacing
             for (int i = 0; i < placed.Count; i++)
             {
                 BuildingFootprint b = placed[i];
-                if (Mathf.Abs(b.center.x - center.x) < (b.halfSize.x + halfW + buildingMargin) &&
-                    Mathf.Abs(b.center.y - center.y) < (b.halfSize.y + halfD + buildingMargin))
+                if (Mathf.Abs(b.center.x - center.x) < (b.halfSize.x + halfW + lotMargin) &&
+                    Mathf.Abs(b.center.y - center.y) < (b.halfSize.y + halfD + lotMargin))
                 {
                     return false;
                 }
@@ -1205,22 +1680,34 @@ namespace SmartCityTraffic.Editor
             GameObject root = new GameObject(objName);
             root.transform.SetParent(parent, false);
             root.transform.position = new Vector3(fp.center.x, GroundY, fp.center.y);
+            root.transform.rotation = Quaternion.Euler(0f, fp.yawDegrees, 0f);
 
-            float fullW = fp.halfSize.x * 2f;
-            float fullD = fp.halfSize.y * 2f;
+            GetOrientedLocalDimensions(fp, out float fullW, out float fullD);
             float baseHeight = fp.hasUpperTier ? fp.height * 0.72f : fp.height;
             Material facadeMat = assets.buildingFacades[fp.matIndex % assets.buildingFacades.Length];
+
+            // Concrete plinth base
+            CreateVisualPrimitive("PlinthBase", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.25f, 0f),
+                new Vector3(fullW + 0.5f, 0.50f, fullD + 0.5f),
+                assets.curb);
 
             CreateVisualPrimitive("MainMass", PrimitiveType.Cube, root.transform,
                 new Vector3(0f, baseHeight * 0.5f, 0f),
                 new Vector3(fullW, baseHeight, fullD),
                 facadeMat);
 
-            // Stylized window strips on mid-rise towers
-            int bandCount = Mathf.Clamp(Mathf.FloorToInt((baseHeight - 3f) / 4.2f), 1, 5);
+            // Ground-floor warm illuminated lobby glass facing the road (+Z)
+            CreateVisualPrimitive("LobbyGlass", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 1.65f, fullD * 0.5f + 0.03f),
+                new Vector3(fullW * 0.68f, 2.55f, 0.08f),
+                assets.shopGlass, false);
+
+            // Stylized window strips on mid/high-rise towers
+            int bandCount = Mathf.Clamp(Mathf.FloorToInt((baseHeight - 3.6f) / 3.8f), 1, 6);
             for (int b = 0; b < bandCount; b++)
             {
-                float bandY = 3.2f + b * 4.0f;
+                float bandY = 4.2f + b * 3.8f;
                 if (bandY + 1.2f < baseHeight)
                 {
                     CreateVisualPrimitive($"WindowBand_{b}", PrimitiveType.Cube, root.transform,
@@ -1229,6 +1716,12 @@ namespace SmartCityTraffic.Editor
                         assets.buildingWindow, false);
                 }
             }
+
+            // Ground-floor lobby entrance canopy facing the road (+Z)
+            CreateVisualPrimitive("LobbyCanopy", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 3.15f, fullD * 0.5f + 0.70f),
+                new Vector3(Mathf.Min(5.0f, fullW * 0.58f), 0.18f, 1.45f),
+                assets.buildingTrim);
 
             // Roof cornice trim
             CreateVisualPrimitive("RoofTrim", PrimitiveType.Cube, root.transform,
@@ -1247,11 +1740,980 @@ namespace SmartCityTraffic.Editor
                     new Vector3(upperW, upperH, upperD),
                     facadeMat);
 
+                CreateVisualPrimitive("UpperWindowBand", PrimitiveType.Cube, root.transform,
+                    new Vector3(0f, baseHeight + upperH * 0.55f, 0f),
+                    new Vector3(upperW + 0.08f, Mathf.Min(1.2f, upperH * 0.30f), upperD + 0.08f),
+                    assets.buildingWindow, false);
+
                 CreateVisualPrimitive("PenthouseCap", PrimitiveType.Cube, root.transform,
                     new Vector3(0f, fp.height + 0.25f, 0f),
                     new Vector3(upperW * 0.65f, 0.50f, upperD * 0.65f),
                     assets.buildingTrim);
+
+                // Rooftop antenna spire on tall towers
+                if (fp.height > 23.0f)
+                {
+                    CreateVisualPrimitive("RoofSpire", PrimitiveType.Cylinder, root.transform,
+                        new Vector3(0f, fp.height + 2.4f, 0f),
+                        new Vector3(0.14f, 2.0f, 0.14f),
+                        assets.buildingTrim);
+                }
             }
+            else
+            {
+                // Rooftop HVAC mechanical units on mid-rise buildings
+                CreateVisualPrimitive("HvacUnit_A", PrimitiveType.Cube, root.transform,
+                    new Vector3(-fullW * 0.18f, baseHeight + 0.85f, -fullD * 0.14f),
+                    new Vector3(1.9f, 0.95f, 1.4f),
+                    assets.curb);
+                CreateVisualPrimitive("HvacUnit_B", PrimitiveType.Cube, root.transform,
+                    new Vector3(fullW * 0.16f, baseHeight + 0.72f, fullD * 0.15f),
+                    new Vector3(1.3f, 0.70f, 1.1f),
+                    assets.buildingTrim);
+            }
+        }
+
+        private static void CreateRetailShopGameObject(
+            string objName,
+            Transform parent,
+            BuildingFootprint fp,
+            SmartCityAssetBundle assets,
+            System.Random rng)
+        {
+            GameObject root = new GameObject(objName);
+            root.transform.SetParent(parent, false);
+            root.transform.position = new Vector3(fp.center.x, GroundY, fp.center.y);
+            root.transform.rotation = Quaternion.Euler(0f, fp.yawDegrees, 0f);
+
+            GetOrientedLocalDimensions(fp, out float fullW, out float fullD);
+            float bodyW = fullW * 0.90f;
+            float bodyD = fullD * 0.76f;
+            float bodyZ = -fullD * 0.10f; // Leave front patio/sidewalk strip toward +Z
+            float shopH = fp.height;
+            Material facadeMat = assets.buildingFacades[(fp.matIndex + 1) % assets.buildingFacades.Length];
+            Material awningMat = assets.shopAwnings[rng.Next(assets.shopAwnings.Length)];
+
+            // Paved forecourt / patio pad
+            CreateVisualPrimitive("ShopForecourt", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.08f, 0f),
+                new Vector3(fullW, 0.16f, fullD),
+                assets.sidewalk, false);
+
+            // Main 1-2 story shop structure
+            CreateVisualPrimitive("ShopBody", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, shopH * 0.5f + 0.14f, bodyZ),
+                new Vector3(bodyW, shopH, bodyD),
+                facadeMat);
+
+            float frontFaceZ = bodyZ + bodyD * 0.5f;
+
+            // Warm glowing storefront display window & doorway frame
+            CreateVisualPrimitive("DisplayWindow", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 1.55f, frontFaceZ + 0.03f),
+                new Vector3(bodyW * 0.80f, 2.25f, 0.08f),
+                assets.shopGlass, false);
+            CreateVisualPrimitive("ShopDoorFrame", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 1.30f, frontFaceZ + 0.06f),
+                new Vector3(1.25f, 2.25f, 0.08f),
+                assets.buildingTrim, false);
+
+            // Colorful cantilevered storefront awning
+            GameObject awning = CreateVisualPrimitive("StoreAwning", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 2.95f, frontFaceZ + 0.65f),
+                new Vector3(bodyW * 0.88f, 0.16f, 1.45f),
+                awningMat);
+            awning.transform.localRotation = Quaternion.Euler(14f, 0f, 0f);
+
+            // Fascia signboard above the awning
+            CreateVisualPrimitive("SignBoardBack", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 3.65f, frontFaceZ + 0.08f),
+                new Vector3(bodyW * 0.72f, 0.68f, 0.14f),
+                assets.buildingTrim);
+            CreateVisualPrimitive("SignBoardAccent", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 3.65f, frontFaceZ + 0.16f),
+                new Vector3(bodyW * 0.62f, 0.42f, 0.04f),
+                awningMat, false);
+
+            // Second-floor windows if 2-story shop
+            if (shopH > 6.0f)
+            {
+                CreateVisualPrimitive("UpperShopWindows", PrimitiveType.Cube, root.transform,
+                    new Vector3(0f, 5.45f, bodyZ),
+                    new Vector3(bodyW + 0.08f, 1.10f, bodyD + 0.08f),
+                    assets.buildingWindow, false);
+            }
+
+            // Roof parapet + rooftop AC condenser
+            CreateVisualPrimitive("ShopParapet", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, shopH + 0.28f, bodyZ),
+                new Vector3(bodyW + 0.22f, 0.30f, bodyD + 0.22f),
+                assets.buildingTrim);
+            CreateVisualPrimitive("ShopAC", PrimitiveType.Cube, root.transform,
+                new Vector3(bodyW * 0.22f, shopH + 0.68f, bodyZ - bodyD * 0.15f),
+                new Vector3(1.1f, 0.55f, 0.85f),
+                assets.curb);
+
+            // Outdoor cafe umbrella tables + planters on the front patio
+            float patioZ = frontFaceZ + 1.05f;
+            if (patioZ < fullD * 0.5f - 0.55f)
+            {
+                int tableCount = fullW >= 8.5f ? 2 : 1;
+                for (int t = 0; t < tableCount; t++)
+                {
+                    float tx = tableCount == 2 ? (t == 0 ? -fullW * 0.24f : fullW * 0.24f) : 0f;
+                    CreateVisualPrimitive($"CafeTableTop_{t}", PrimitiveType.Cylinder, root.transform,
+                        new Vector3(tx, 0.88f, patioZ), new Vector3(0.95f, 0.05f, 0.95f), assets.curb, false);
+                    CreateVisualPrimitive($"CafeUmbrellaPole_{t}", PrimitiveType.Cylinder, root.transform,
+                        new Vector3(tx, 1.35f, patioZ), new Vector3(0.07f, 1.20f, 0.07f), assets.streetFurniture, false);
+                    CreateVisualPrimitive($"CafeUmbrellaCanopy_{t}", PrimitiveType.Cylinder, root.transform,
+                        new Vector3(tx, 2.48f, patioZ), new Vector3(1.85f, 0.12f, 1.85f), awningMat);
+                }
+            }
+
+            // Corner decorative planter
+            Vector3 planterWorld = root.transform.TransformPoint(new Vector3(-fullW * 0.38f, 0.16f, fullD * 0.38f));
+            InstantiateProp(assets.planterPrefab, root.transform, "ShopPlanter", planterWorld, root.transform.rotation, Vector3.one * 0.82f);
+        }
+
+        private struct PlannedParkingLot
+        {
+            public BuildingFootprint footprint;
+            public LaneSegment connectedLane;
+            public float laneEntryDistance;
+            public Vector3 lanePoint;
+            public Vector3 laneTangent;
+            public Vector3 outwardNormal;
+            public Vector3 roadEdgePoint;
+            public Vector3 lotMouthPoint;
+            public float apronSpan;
+            public float lotHalfW;
+            public float lotHalfD;
+            public Vector3[] apronCurvePoints;
+            public List<Vector3> entryCurvePoints;
+            public List<Vector3> exitCurvePoints;
+        }
+
+        private struct DrivewayCutoutInfo
+        {
+            public Vector3 roadEdgePoint;
+            public Vector3 lotMouthPoint;
+            public Vector3 roadTangent;
+            public Vector3 outwardNormal;
+            public float drivewayHalfW;
+            public float filletRadius;
+            public float apronSpan;
+        }
+
+        private static readonly List<DrivewayCutoutInfo> ActiveDrivewayCutouts = new List<DrivewayCutoutInfo>(8);
+
+        private static bool IsInsideDrivewayCutout(Vector3 pos, float extraU, float maxOutward)
+        {
+            for (int k = 0; k < ActiveDrivewayCutouts.Count; k++)
+            {
+                DrivewayCutoutInfo cut = ActiveDrivewayCutouts[k];
+                Vector3 d = pos - cut.roadEdgePoint;
+                d.y = 0f;
+                float u = Vector3.Dot(d, cut.roadTangent);
+                float v = Vector3.Dot(d, cut.outwardNormal);
+                if (Mathf.Abs(u) < (cut.drivewayHalfW + cut.filletRadius + extraU) && v > -1.8f && v < maxOutward)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool IsNearAnyDriveway(Vector3 pos, float clearanceRadius)
+        {
+            for (int k = 0; k < ActiveDrivewayCutouts.Count; k++)
+            {
+                DrivewayCutoutInfo cut = ActiveDrivewayCutouts[k];
+                Vector3 d = pos - cut.roadEdgePoint;
+                d.y = 0f;
+                float u = Vector3.Dot(d, cut.roadTangent);
+                float v = Vector3.Dot(d, cut.outwardNormal);
+                if (Mathf.Abs(u) < (cut.drivewayHalfW + cut.filletRadius + clearanceRadius) &&
+                    v > -2.5f && v < (cut.apronSpan + 3.0f))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static List<PlannedParkingLot> PlanConnectedParkingLots(
+            RoadGraph graph,
+            List<ClearanceSample> roadClearances)
+        {
+            List<PlannedParkingLot> planned = new List<PlannedParkingLot>(4);
+            if (graph == null || graph.lanes == null)
+            {
+                return planned;
+            }
+
+            const int targetLotCount = 4;
+            const float lotHalfW = 7.6f;
+            const float lotHalfD = 6.8f;
+            const float minSpacingBetweenLots = 42f;
+
+            List<BuildingFootprint> plannedFootprints = new List<BuildingFootprint>(4);
+            HashSet<string> usedCorridors = new HashSet<string>();
+
+            List<LaneSegment> candidateLanes = new List<LaneSegment>(graph.lanes.Count);
+            for (int i = 0; i < graph.lanes.Count; i++)
+            {
+                LaneSegment l = graph.lanes[i];
+                if (l != null && !l.isRoundaboutArc && l.TotalLength >= 32f)
+                {
+                    // Under Indian LHT, only outer left curb lanes connect directly to roadside parking lots
+                    bool isLeftCurbLane = l.isOneWay
+                        ? (l.laneCountInDirection == 1 || l.laneIndex == 0)
+                        : (l.laneIndex == l.laneCountInDirection - 1);
+                    if (isLeftCurbLane)
+                    {
+                        candidateLanes.Add(l);
+                    }
+                }
+            }
+            candidateLanes.Sort((a, b) => b.TotalLength.CompareTo(a.TotalLength));
+
+            float[] sampleFractions = { 0.50f, 0.36f, 0.64f };
+            float[] extraSetbacks = { 3.2f, 4.6f };
+
+            for (int i = 0; i < candidateLanes.Count && planned.Count < targetLotCount; i++)
+            {
+                LaneSegment lane = candidateLanes[i];
+                if (!string.IsNullOrEmpty(lane.corridorId) && usedCorridors.Contains(lane.corridorId))
+                {
+                    continue;
+                }
+
+                float distToRoadEdge = lane.laneWidth * 0.5f + 0.05f;
+
+                bool placedOnLane = false;
+                for (int f = 0; f < sampleFractions.Length && !placedOnLane; f++)
+                {
+                    float s = Mathf.Clamp(lane.TotalLength * sampleFractions[f], 14f, lane.TotalLength - 16f);
+                    lane.SampleAtDistance(s, out Vector3 lanePt, out Vector3 laneTan);
+                    laneTan.y = 0f;
+                    if (laneTan.sqrMagnitude < 1e-5f) continue;
+                    laneTan.Normalize();
+                    // Outward left normal for Indian LHT roadside parking lots
+                    Vector3 leftOut = new Vector3(-laneTan.z, 0f, laneTan.x);
+
+                    for (int sb = 0; sb < extraSetbacks.Length && !placedOnLane; sb++)
+                    {
+                        float totalOffset = distToRoadEdge + CurbWidth + SidewalkWidth + extraSetbacks[sb] + lotHalfD;
+                        Vector3 lotCenter3 = lanePt + leftOut * totalOffset;
+                        Vector2 lotCenter2 = new Vector2(lotCenter3.x, lotCenter3.z);
+
+                        if (Mathf.Abs(lotCenter2.x) > 125f || Mathf.Abs(lotCenter2.y) > 85f)
+                        {
+                            continue;
+                        }
+
+                        bool tooCloseToOtherLot = false;
+                        for (int p = 0; p < planned.Count; p++)
+                        {
+                            if (Vector2.Distance(planned[p].footprint.center, lotCenter2) < minSpacingBetweenLots)
+                            {
+                                tooCloseToOtherLot = true;
+                                break;
+                            }
+                        }
+                        if (tooCloseToOtherLot) continue;
+
+                        // Exact 90-degree road-perpendicular orientation (FDOT 214.3.3 — no cardinal snapping!)
+                        float exactYaw = Mathf.Atan2(-leftOut.x, -leftOut.z) * Mathf.Rad2Deg;
+                        float rad = exactYaw * Mathf.Deg2Rad;
+                        float cAbs = Mathf.Abs(Mathf.Cos(rad));
+                        float sAbs = Mathf.Abs(Mathf.Sin(rad));
+                        float worldHalfX = cAbs * lotHalfW + sAbs * lotHalfD;
+                        float worldHalfZ = sAbs * lotHalfW + cAbs * lotHalfD;
+
+                        if (!CanPlaceBuilding(lotCenter2, worldHalfX, worldHalfZ, roadClearances, plannedFootprints, 2.4f))
+                        {
+                            continue;
+                        }
+
+                        Vector3 lotForward = -leftOut;
+                        Vector3 lotMouth = new Vector3(lotCenter2.x, AsphaltY, lotCenter2.y) + lotForward * lotHalfD;
+                        Vector3 roadEdge = new Vector3(lanePt.x + leftOut.x * distToRoadEdge, AsphaltY, lanePt.z + leftOut.z * distToRoadEdge);
+                        float apronSpan = Vector3.Dot(lotMouth - roadEdge, leftOut);
+                        if (apronSpan < 3.0f || apronSpan > 16f)
+                        {
+                            continue;
+                        }
+
+                        // Straight perpendicular driveway centerline from road edge to lot front curb outer face
+                        const int apronSegs = 8;
+                        Vector3[] apronPts = new Vector3[apronSegs + 1];
+                        for (int k = 0; k <= apronSegs; k++)
+                        {
+                            float t = k / (float)apronSegs;
+                            apronPts[k] = Vector3.Lerp(roadEdge, lotMouth, t);
+                            apronPts[k].y = AsphaltY;
+                        }
+
+                        // Smooth cubic Bezier vehicle entry curve from road lane -> driveway mouth
+                        float entryStartS = Mathf.Max(2f, s - 4.5f);
+                        lane.SampleAtDistance(entryStartS, out Vector3 entryLaneStart, out Vector3 entryLaneTan);
+                        entryLaneStart.y = AsphaltY;
+                        entryLaneTan.y = 0f; entryLaneTan.Normalize();
+                        float entryHandle = Mathf.Clamp(Vector3.Distance(entryLaneStart, lotMouth) * 0.42f, 2.5f, 7.0f);
+                        Vector3 ep1 = entryLaneStart + entryLaneTan * entryHandle;
+                        Vector3 ep2 = lotMouth + lotForward * (entryHandle * 0.85f);
+                        List<Vector3> entryCurve = new List<Vector3>(11);
+                        for (int k = 1; k <= 10; k++)
+                        {
+                            Vector3 pt = RoadSplineUtility.EvaluateCubicBezier(entryLaneStart, ep1, ep2, lotMouth, k / 10f);
+                            pt.y = AsphaltY;
+                            entryCurve.Add(pt);
+                        }
+
+                        // Smooth cubic Bezier vehicle exit curve from driveway mouth -> road lane
+                        float exitEndS = Mathf.Min(lane.TotalLength - 5f, s + 5.0f);
+                        lane.SampleAtDistance(exitEndS, out Vector3 exitLaneEnd, out Vector3 exitLaneTan);
+                        exitLaneEnd.y = AsphaltY;
+                        exitLaneTan.y = 0f; exitLaneTan.Normalize();
+                        float exitHandle = Mathf.Clamp(Vector3.Distance(lotMouth, exitLaneEnd) * 0.42f, 2.5f, 7.0f);
+                        Vector3 xp1 = lotMouth + lotForward * (exitHandle * 0.85f);
+                        Vector3 xp2 = exitLaneEnd - exitLaneTan * exitHandle;
+                        List<Vector3> exitCurve = new List<Vector3>(11);
+                        for (int k = 1; k <= 10; k++)
+                        {
+                            Vector3 pt = RoadSplineUtility.EvaluateCubicBezier(lotMouth, xp1, xp2, exitLaneEnd, k / 10f);
+                            pt.y = AsphaltY;
+                            exitCurve.Add(pt);
+                        }
+
+                        BuildingFootprint fp = new BuildingFootprint
+                        {
+                            center = lotCenter2,
+                            halfSize = new Vector2(worldHalfX, worldHalfZ),
+                            height = 0f,
+                            matIndex = planned.Count,
+                            hasUpperTier = false,
+                            lotType = UrbanLotType.ParkingLot,
+                            yawDegrees = exactYaw
+                        };
+
+                        plannedFootprints.Add(fp);
+                        planned.Add(new PlannedParkingLot
+                        {
+                            footprint = fp,
+                            connectedLane = lane,
+                            laneEntryDistance = s,
+                            lanePoint = new Vector3(lanePt.x, AsphaltY, lanePt.z),
+                            laneTangent = laneTan,
+                            outwardNormal = leftOut,
+                            roadEdgePoint = roadEdge,
+                            lotMouthPoint = lotMouth,
+                            apronSpan = apronSpan,
+                            lotHalfW = lotHalfW,
+                            lotHalfD = lotHalfD,
+                            apronCurvePoints = apronPts,
+                            entryCurvePoints = entryCurve,
+                            exitCurvePoints = exitCurve
+                        });
+                        if (!string.IsNullOrEmpty(lane.corridorId))
+                        {
+                            usedCorridors.Add(lane.corridorId);
+                        }
+                        placedOnLane = true;
+                    }
+                }
+            }
+
+            return planned;
+        }
+
+        private static void AddOrientedUpQuad(
+            MeshBuilderBuffer buf,
+            Vector3 p0, Vector3 p1, Vector3 p2, Vector3 p3,
+            Vector2 uv0, Vector2 uv1, Vector2 uv2, Vector2 uv3)
+        {
+            if (Vector3.Cross(p1 - p0, p2 - p0).y >= 0f)
+            {
+                buf.AddQuad(p0, p1, p2, p3, uv0, uv1, uv2, uv3, Vector3.up);
+            }
+            else
+            {
+                buf.AddQuad(p0, p3, p2, p1, uv0, uv3, uv2, uv1, Vector3.up);
+            }
+        }
+
+        private static void AddOrientedWallQuad(
+            MeshBuilderBuffer buf,
+            Vector3 b0, Vector3 b1, Vector3 t1, Vector3 t0,
+            Vector3 desiredNormal)
+        {
+            Vector3 n = Vector3.Cross(b1 - b0, t1 - b0);
+            if (n.sqrMagnitude < 1e-8f)
+            {
+                return;
+            }
+            n.Normalize();
+            if (Vector3.Dot(n, desiredNormal) >= 0f)
+            {
+                buf.AddQuad(b0, b1, t1, t0, Vector2.zero, Vector2.right, Vector2.one, Vector2.up, n);
+            }
+            else
+            {
+                buf.AddQuad(b1, b0, t0, t1, Vector2.right, Vector2.zero, Vector2.up, Vector2.one, -n);
+            }
+        }
+
+        private static void BuildConnectedParkingDrivewayMeshes(
+            List<PlannedParkingLot> plannedLots,
+            MeshBuilderBuffer asphaltBuf,
+            MeshBuilderBuffer curbBuf,
+            MeshBuilderBuffer sidewalkBuf,
+            MeshBuilderBuffer markWhiteBuf)
+        {
+            if (plannedLots == null || plannedLots.Count == 0)
+            {
+                return;
+            }
+
+            const float W = 2.15f;
+            const float R = 1.85f;
+            const int arcSteps = 8;
+            const float sidewalkUvScale = 0.5f;
+
+            for (int i = 0; i < plannedLots.Count; i++)
+            {
+                PlannedParkingLot plan = plannedLots[i];
+                if (plan.apronSpan < 2.5f)
+                {
+                    continue;
+                }
+
+                Vector3 origin = plan.roadEdgePoint;
+                Vector3 uAxis = plan.laneTangent;
+                Vector3 vAxis = plan.outwardNormal;
+                float vEnd = plan.apronSpan;
+                float yAsphalt = AsphaltY + 0.001f;
+
+                Vector3 Pt(float u, float v, float y) =>
+                    new Vector3(origin.x + uAxis.x * u + vAxis.x * v, y, origin.z + uAxis.z * u + vAxis.z * v);
+
+                // 1. Seamless flush asphalt deck (road overlap + quarter-circle flared mouth + straight throat)
+                AddOrientedUpQuad(asphaltBuf,
+                    Pt(-(W + R), -0.35f, yAsphalt), Pt(-(W + R), 0f, yAsphalt),
+                    Pt(+(W + R), 0f, yAsphalt), Pt(+(W + R), -0.35f, yAsphalt),
+                    new Vector2(0f, 0f), new Vector2(0f, 0.2f), new Vector2(1f, 0.2f), new Vector2(1f, 0f));
+
+                for (int k = 0; k < arcSteps; k++)
+                {
+                    float th0 = (k / (float)arcSteps) * (Mathf.PI * 0.5f);
+                    float th1 = ((k + 1) / (float)arcSteps) * (Mathf.PI * 0.5f);
+                    float v0 = R * (1f - Mathf.Cos(th0));
+                    float v1 = R * (1f - Mathf.Cos(th1));
+                    float u0 = W + R * (1f - Mathf.Sin(th0));
+                    float u1 = W + R * (1f - Mathf.Sin(th1));
+                    AddOrientedUpQuad(asphaltBuf,
+                        Pt(-u0, v0, yAsphalt), Pt(-u1, v1, yAsphalt),
+                        Pt(+u1, v1, yAsphalt), Pt(+u0, v0, yAsphalt),
+                        new Vector2(0f, v0 * 0.25f), new Vector2(0f, v1 * 0.25f),
+                        new Vector2(1f, v1 * 0.25f), new Vector2(1f, v0 * 0.25f));
+                }
+
+                AddOrientedUpQuad(asphaltBuf,
+                    Pt(-W, R, yAsphalt), Pt(-W, vEnd + 0.35f, yAsphalt),
+                    Pt(+W, vEnd + 0.35f, yAsphalt), Pt(+W, R, yAsphalt),
+                    new Vector2(0f, 0f), new Vector2(0f, 1f), new Vector2(1f, 1f), new Vector2(1f, 0f));
+
+                // 2. Quarter-circle curb returns + straight driveway curbs + gap-free sidewalk corner fills
+                float rOut = R - CurbWidth;
+                float sideOuterV = Mathf.Min(vEnd, CurbWidth + SidewalkWidth);
+
+                for (int sideIdx = 0; sideIdx < 2; sideIdx++)
+                {
+                    float s = sideIdx == 0 ? -1f : 1f;
+
+                    // 2a. Quarter-circle curb return from (s*(W+R), 0) to (s*W, R)
+                    Vector3[] cInTop = new Vector3[arcSteps + 1];
+                    Vector3[] cInBot = new Vector3[arcSteps + 1];
+                    Vector3[] cOutTop = new Vector3[arcSteps + 1];
+                    Vector3[] cOutSw = new Vector3[arcSteps + 1];
+                    Vector3[] swOuterTop = new Vector3[arcSteps + 1];
+                    Vector3[] swOuterBot = new Vector3[arcSteps + 1];
+                    Vector2[] swInUv = new Vector2[arcSteps + 1];
+                    Vector2[] swOutUv = new Vector2[arcSteps + 1];
+
+                    for (int k = 0; k <= arcSteps; k++)
+                    {
+                        float frac = k / (float)arcSteps;
+                        float th = frac * (Mathf.PI * 0.5f);
+                        float sinT = Mathf.Sin(th);
+                        float cosT = Mathf.Cos(th);
+
+                        float uIn = s * (W + R - R * sinT);
+                        float vIn = R - R * cosT;
+                        float uOut = s * (W + R - rOut * sinT);
+                        float vOut = R - rOut * cosT;
+
+                        cInTop[k] = Pt(uIn, vIn, CurbHeight);
+                        cInBot[k] = Pt(uIn, vIn, AsphaltY);
+                        cOutTop[k] = Pt(uOut, vOut, CurbHeight);
+                        cOutSw[k] = Pt(uOut, vOut, SidewalkHeight);
+
+                        float uSwOut = s * Mathf.Lerp(W + R, W + CurbWidth, frac);
+                        swOuterTop[k] = Pt(uSwOut, sideOuterV, SidewalkHeight);
+                        swOuterBot[k] = Pt(uSwOut, sideOuterV, GroundY);
+                        swInUv[k] = new Vector2(uOut * sidewalkUvScale, vOut * sidewalkUvScale);
+                        swOutUv[k] = new Vector2(uSwOut * sidewalkUvScale, sideOuterV * sidewalkUvScale);
+                    }
+
+                    for (int k = 0; k < arcSteps; k++)
+                    {
+                        Vector3 midInward = ((cInTop[k] + cInTop[k + 1]) * 0.5f) - ((cOutTop[k] + cOutTop[k + 1]) * 0.5f);
+                        midInward.y = 0f;
+                        // Curb top
+                        AddOrientedUpQuad(curbBuf,
+                            cInTop[k], cInTop[k + 1], cOutTop[k + 1], cOutTop[k],
+                            Vector2.zero, Vector2.up, Vector2.one, Vector2.right);
+                        // Curb inner vertical face (facing driveway asphalt)
+                        AddOrientedWallQuad(curbBuf, cInBot[k], cInBot[k + 1], cInTop[k + 1], cInTop[k], midInward);
+                        // Gap-free sidewalk corner fill quad
+                        AddOrientedUpQuad(sidewalkBuf,
+                            cOutSw[k], cOutSw[k + 1], swOuterTop[k + 1], swOuterTop[k],
+                            swInUv[k], swInUv[k + 1], swOutUv[k + 1], swOutUv[k]);
+                        // Outer sidewalk drop wall down to GroundY
+                        AddOrientedWallQuad(sidewalkBuf, swOuterBot[k], swOuterBot[k + 1], swOuterTop[k + 1], swOuterTop[k], vAxis);
+                    }
+
+                    // 2b. Straight driveway curb from v = R to v = vEnd (strictly flush at lot front curb)
+                    if (vEnd > R + 0.05f)
+                    {
+                        float uIn = s * W;
+                        float uOut = s * (W + CurbWidth);
+                        Vector3 inDir = -uAxis * s;
+                        Vector3 outDir = uAxis * s;
+
+                        Vector3 sIn0T = Pt(uIn, R, CurbHeight);
+                        Vector3 sIn1T = Pt(uIn, vEnd, CurbHeight);
+                        Vector3 sOut0T = Pt(uOut, R, CurbHeight);
+                        Vector3 sOut1T = Pt(uOut, vEnd, CurbHeight);
+                        Vector3 sIn0B = Pt(uIn, R, AsphaltY);
+                        Vector3 sIn1B = Pt(uIn, vEnd, AsphaltY);
+                        Vector3 sOut0B = Pt(uOut, R, GroundY);
+                        Vector3 sOut1B = Pt(uOut, vEnd, GroundY);
+
+                        AddOrientedUpQuad(curbBuf, sIn0T, sIn1T, sOut1T, sOut0T,
+                            Vector2.zero, Vector2.up, Vector2.one, Vector2.right);
+                        AddOrientedWallQuad(curbBuf, sIn0B, sIn1B, sIn1T, sIn0T, inDir);
+                        AddOrientedWallQuad(curbBuf, sOut0B, sOut1B, sOut1T, sOut0T, outDir);
+                    }
+                }
+
+                // 3. Straight dashed white center guide line along the driveway throat
+                if (vEnd > 1.4f)
+                {
+                    Vector3[] centerPts = { Pt(0f, 0.6f, MarkingY), Pt(0f, vEnd - 0.6f, MarkingY) };
+                    AppendDashedLine(markWhiteBuf, centerPts, 0f, 0.11f, 0.9f, 0.9f, MarkingY);
+                }
+            }
+        }
+
+        private static void CreatePlannedParkingLotGameObject(
+            string objName,
+            Transform parent,
+            PlannedParkingLot plan,
+            SmartCityAssetBundle assets,
+            System.Random rng)
+        {
+            BuildingFootprint fp = plan.footprint;
+            GameObject root = new GameObject(objName);
+            root.transform.SetParent(parent, false);
+            // Anchor parking lot flush at AsphaltY (0.00) so there is zero awkward step from road to lot
+            root.transform.position = new Vector3(fp.center.x, AsphaltY, fp.center.y);
+            root.transform.rotation = Quaternion.Euler(0f, fp.yawDegrees, 0f);
+
+            float fullW = plan.lotHalfW > 0.1f ? plan.lotHalfW * 2f : 15.2f;
+            float fullD = plan.lotHalfD > 0.1f ? plan.lotHalfD * 2f : 13.6f;
+
+            // Dark parking tarmac pad flush with road level (top at AsphaltY + 0.002f)
+            CreateVisualPrimitive("ParkingTarmac", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, -0.024f, 0f),
+                new Vector3(fullW, 0.052f, fullD),
+                assets.parkingAsphalt, false);
+
+            // Raised concrete perimeter curbs matching road CurbHeight (0.15 m), leaving a 4.3 m driveway opening on +Z
+            const float curbH = CurbHeight;
+            const float curbT = CurbWidth;
+            CreateVisualPrimitive("Curb_Back", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, curbH * 0.5f, -fullD * 0.5f + curbT * 0.5f), new Vector3(fullW, curbH, curbT), assets.curb);
+            CreateVisualPrimitive("Curb_Left", PrimitiveType.Cube, root.transform,
+                new Vector3(-fullW * 0.5f + curbT * 0.5f, curbH * 0.5f, 0f), new Vector3(curbT, curbH, fullD), assets.curb);
+            CreateVisualPrimitive("Curb_Right", PrimitiveType.Cube, root.transform,
+                new Vector3(fullW * 0.5f - curbT * 0.5f, curbH * 0.5f, 0f), new Vector3(curbT, curbH, fullD), assets.curb);
+
+            float mouthHalfW = 2.15f;
+            float frontWingW = Mathf.Max(1.0f, fullW * 0.5f - mouthHalfW);
+            CreateVisualPrimitive("Curb_FrontL", PrimitiveType.Cube, root.transform,
+                new Vector3(-fullW * 0.5f + frontWingW * 0.5f, curbH * 0.5f, fullD * 0.5f - curbT * 0.5f),
+                new Vector3(frontWingW, curbH, curbT), assets.curb);
+            CreateVisualPrimitive("Curb_FrontR", PrimitiveType.Cube, root.transform,
+                new Vector3(fullW * 0.5f - frontWingW * 0.5f, curbH * 0.5f, fullD * 0.5f - curbT * 0.5f),
+                new Vector3(frontWingW, curbH, curbT), assets.curb);
+
+            // Blue 'P' parking sign at the entrance corner
+            float signX = -mouthHalfW - 0.65f;
+            float signZ = fullD * 0.5f - 0.55f;
+            CreateVisualPrimitive("SignPost_P", PrimitiveType.Cylinder, root.transform,
+                new Vector3(signX, 1.25f, signZ), new Vector3(0.09f, 1.25f, 0.09f), assets.streetFurniture);
+            CreateVisualPrimitive("SignBoard_P", PrimitiveType.Cube, root.transform,
+                new Vector3(signX, 2.35f, signZ), new Vector3(0.90f, 0.90f, 0.08f), assets.shopAwnings[3]);
+            CreateVisualPrimitive("SignBar_P", PrimitiveType.Cube, root.transform,
+                new Vector3(signX, 2.35f, signZ + 0.05f), new Vector3(0.44f, 0.50f, 0.02f), assets.markWhite, false);
+
+            // Parking lot lamps & corner greenery
+            Vector3 lampWorld1 = root.transform.TransformPoint(new Vector3(fullW * 0.5f - 0.7f, 0.0f, -fullD * 0.5f + 0.7f));
+            InstantiateProp(assets.streetLightPrefab, root.transform, "LotLamp_R", lampWorld1, root.transform.rotation * Quaternion.Euler(0f, 135f, 0f), Vector3.one * 0.85f);
+            Vector3 lampWorld2 = root.transform.TransformPoint(new Vector3(-fullW * 0.5f + 0.7f, 0.0f, -fullD * 0.5f + 0.7f));
+            InstantiateProp(assets.streetLightPrefab, root.transform, "LotLamp_L", lampWorld2, root.transform.rotation * Quaternion.Euler(0f, -135f, 0f), Vector3.one * 0.85f);
+
+            // Striped stalls along the left (-X) and right (+X) sides with a wide central driving aisle
+            float stallDepth = Mathf.Min(4.1f, fullW * 0.30f);
+            float stallPitch = 2.55f;
+            int stallsPerSide = Mathf.Clamp(Mathf.FloorToInt((fullD - 2.2f) / stallPitch), 4, 5);
+            float rowStartZ = -((stallsPerSide - 1) * stallPitch) * 0.5f - 0.30f;
+            int carIdx = 0;
+            int totalStalls = stallsPerSide * 2;
+            int visitedStalls = 0;
+            List<ParkingStallSlot> openStalls = new List<ParkingStallSlot>(totalStalls);
+
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float stallCenterX = side * (fullW * 0.5f - curbT - stallDepth * 0.5f - 0.15f);
+                for (int s = 0; s <= stallsPerSide; s++)
+                {
+                    float lineZ = rowStartZ - stallPitch * 0.5f + s * stallPitch;
+                    CreateVisualPrimitive($"StallLine_{(side < 0 ? "L" : "R")}_{s}", PrimitiveType.Cube, root.transform,
+                        new Vector3(stallCenterX, MarkingY, lineZ),
+                        new Vector3(stallDepth, 0.015f, 0.11f),
+                        assets.markWhite, false);
+                }
+
+                for (int s = 0; s < stallsPerSide; s++)
+                {
+                    visitedStalls++;
+                    float stallZ = rowStartZ + s * stallPitch;
+                    int remainingAfterThis = totalStalls - visitedStalls;
+                    bool mustLeaveOpen = (openStalls.Count + remainingAfterThis) < 4;
+
+                    // ~38% static occupancy so plenty of stalls stay open for live traffic
+                    if (mustLeaveOpen || rng.NextDouble() > 0.38)
+                    {
+                        Vector3 stallWorld = root.transform.TransformPoint(new Vector3(stallCenterX, 0.0f, stallZ));
+                        stallWorld.y = AsphaltY;
+                        Vector3 aisleWorld = root.transform.TransformPoint(new Vector3(0f, 0.0f, stallZ));
+                        aisleWorld.y = AsphaltY;
+                        Quaternion stallRot = root.transform.rotation * Quaternion.Euler(0f, side < 0 ? -90f : 90f, 0f);
+
+                        openStalls.Add(new ParkingStallSlot
+                        {
+                            worldPosition = stallWorld,
+                            worldRotation = stallRot,
+                            aisleApproachPosition = aisleWorld
+                        });
+                        continue;
+                    }
+
+                    float carZ = stallZ + (float)(rng.NextDouble() * 0.14 - 0.07);
+                    float carYaw = (side < 0 ? 90f : -90f) + (float)(rng.NextDouble() * 6.0 - 3.0);
+                    Material carMat = assets.parkedCarColors[rng.Next(assets.parkedCarColors.Length)];
+                    CreateStaticParkedCar($"ParkedCar_{carIdx++:D2}", root.transform,
+                        new Vector3(stallCenterX, 0.002f, carZ), carYaw, carMat, assets);
+                }
+            }
+
+            ParkingLotZone zone = root.AddComponent<ParkingLotZone>();
+            zone.lotId = objName;
+            zone.connectedLaneId = plan.connectedLane.laneId;
+            zone.laneEntryDistance = plan.laneEntryDistance;
+            zone.roadConnectionPoint = plan.lanePoint;
+            zone.drivewayEntrancePoint = plan.lotMouthPoint;
+            Vector3 aisleCenter = root.transform.TransformPoint(new Vector3(0f, 0.0f, 0f));
+            aisleCenter.y = AsphaltY;
+            zone.aisleCenterPoint = aisleCenter;
+            zone.entryCurvePoints = plan.entryCurvePoints ?? new List<Vector3>();
+            zone.exitCurvePoints = plan.exitCurvePoints ?? new List<Vector3>();
+            zone.openStalls = openStalls;
+        }
+
+        private static float GetDistanceToNearestRoadEdge(Vector2 point, List<ClearanceSample> roadClearances)
+        {
+            float best = float.PositiveInfinity;
+            for (int i = 0; i < roadClearances.Count; i++)
+            {
+                ClearanceSample s = roadClearances[i];
+                float edgeDist = Vector2.Distance(point, s.pos) - s.minClearRadius;
+                if (edgeDist < best)
+                {
+                    best = edgeDist;
+                }
+            }
+            return best;
+        }
+
+        private static void PlaceUrbanInfillDetails(
+            List<ClearanceSample> roadClearances,
+            List<BuildingFootprint> placed,
+            Transform buildingsRoot,
+            SmartCityAssetBundle assets,
+            System.Random rng)
+        {
+            // Calm, natural parkland groves & occasional smooth boulders (zero patchy concrete squares or box clutter)
+            Transform infillRoot = CreateContainer("UrbanLandscapeInfill", buildingsRoot);
+            int groveCount = 0;
+
+            for (float x = -132f; x <= 132f; x += 11.5f)
+            {
+                for (float z = -92f; z <= 86f; z += 11.5f)
+                {
+                    float jx = x + (float)(rng.NextDouble() * 4.0 - 2.0);
+                    float jz = z + (float)(rng.NextDouble() * 4.0 - 2.0);
+                    Vector2 pos = new Vector2(jx, jz);
+
+                    if (!CanPlaceBuilding(pos, 2.2f, 2.2f, roadClearances, placed, 1.8f))
+                    {
+                        continue;
+                    }
+
+                    double roll = rng.NextDouble();
+                    if (roll > 0.30)
+                    {
+                        continue;
+                    }
+
+                    Vector3 worldPos = new Vector3(pos.x, GroundY, pos.y);
+                    float yaw = (float)(rng.NextDouble() * 360.0);
+                    GameObject grove = new GameObject($"GreenGrove_{groveCount++:D3}");
+                    grove.transform.SetParent(infillRoot, false);
+                    grove.transform.position = worldPos;
+                    grove.transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+
+                    // Primary tree
+                    float treeScale = (float)(0.80 + rng.NextDouble() * 0.38);
+                    InstantiateProp(assets.treePrefab, grove.transform, "GroveTree_0", worldPos, Quaternion.identity, Vector3.one * treeScale);
+
+                    // Optional companion tree to form natural organic clusters
+                    if (rng.NextDouble() < 0.55)
+                    {
+                        Vector3 offset = grove.transform.TransformPoint(new Vector3(2.2f, 0f, 1.3f));
+                        offset.y = GroundY;
+                        InstantiateProp(assets.treePrefab, grove.transform, "GroveTree_1", offset, Quaternion.identity, Vector3.one * (treeScale * 0.78f));
+                    }
+
+                    // Subtle natural boulder & shrub accent beside ~35% of groves
+                    if (rng.NextDouble() < 0.35)
+                    {
+                        CreateVisualPrimitive("Boulder_A", PrimitiveType.Sphere, grove.transform,
+                            new Vector3(-1.35f, 0.24f, 0.85f), new Vector3(0.95f, 0.52f, 0.80f), assets.curb, true);
+                        CreateVisualPrimitive("Boulder_B", PrimitiveType.Sphere, grove.transform,
+                            new Vector3(-0.70f, 0.18f, 1.25f), new Vector3(0.62f, 0.36f, 0.58f), assets.streetFurniture, true);
+                        CreateVisualPrimitive("Shrub_A", PrimitiveType.Sphere, grove.transform,
+                            new Vector3(-1.05f, 0.34f, 0.35f), new Vector3(0.92f, 0.68f, 0.88f), assets.foliage, true);
+                    }
+                }
+            }
+        }
+
+        private static void CreateStaticParkedCar(
+            string name,
+            Transform parent,
+            Vector3 localPos,
+            float localYaw,
+            Material bodyMat,
+            SmartCityAssetBundle assets)
+        {
+            GameObject car = new GameObject(name);
+            car.transform.SetParent(parent, false);
+            car.transform.localPosition = localPos;
+            car.transform.localRotation = Quaternion.Euler(0f, localYaw, 0f);
+
+            // Compact 3.6 x 1.65 m static parked car (zero colliders)
+            CreateVisualPrimitive("Chassis", PrimitiveType.Cube, car.transform,
+                new Vector3(0f, 0.48f, 0f), new Vector3(1.62f, 0.56f, 3.55f), bodyMat);
+            CreateVisualPrimitive("Cabin", PrimitiveType.Cube, car.transform,
+                new Vector3(0f, 0.96f, -0.10f), new Vector3(1.38f, 0.46f, 1.92f), assets.vehicleGlass);
+            CreateVisualPrimitive("Roof", PrimitiveType.Cube, car.transform,
+                new Vector3(0f, 1.21f, -0.10f), new Vector3(1.32f, 0.08f, 1.65f), bodyMat);
+
+            // 4 wheels
+            Vector3[] wheelOffsets =
+            {
+                new Vector3(-0.78f, 0.25f, 1.05f),
+                new Vector3(0.78f, 0.25f, 1.05f),
+                new Vector3(-0.78f, 0.25f, -1.05f),
+                new Vector3(0.78f, 0.25f, -1.05f)
+            };
+            for (int w = 0; w < wheelOffsets.Length; w++)
+            {
+                GameObject wheel = CreateVisualPrimitive($"Wheel_{w}", PrimitiveType.Cylinder, car.transform,
+                    wheelOffsets[w], new Vector3(0.50f, 0.11f, 0.50f), assets.vehicleWheel, false);
+                wheel.transform.localRotation = Quaternion.Euler(0f, 0f, 90f);
+            }
+        }
+
+        private static void CreateSportsGroundGameObject(
+            string objName,
+            Transform parent,
+            BuildingFootprint fp,
+            SmartCityAssetBundle assets)
+        {
+            GameObject root = new GameObject(objName);
+            root.transform.SetParent(parent, false);
+            root.transform.position = new Vector3(fp.center.x, GroundY, fp.center.y);
+            root.transform.rotation = Quaternion.Euler(0f, fp.yawDegrees, 0f);
+
+            GetOrientedLocalDimensions(fp, out float fullW, out float fullD);
+            float courtW = fullW - 1.4f;
+            float courtD = fullD - 1.4f;
+
+            // Outer concrete apron + terracotta sport court surface
+            CreateVisualPrimitive("CourtApron", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.07f, 0f), new Vector3(fullW, 0.14f, fullD), assets.curb, false);
+            CreateVisualPrimitive("CourtSurface", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.14f, 0f), new Vector3(courtW, 0.06f, courtD), assets.courtSurface, false);
+
+            // Crisp white basketball court lines (outer border, half-court, center circle)
+            const float lineY = 0.18f;
+            const float lineT = 0.12f;
+            float innerW = courtW - 1.0f;
+            float innerD = courtD - 1.0f;
+            CreateVisualPrimitive("Line_Top", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, lineY, innerD * 0.5f), new Vector3(innerW, 0.02f, lineT), assets.markWhite, false);
+            CreateVisualPrimitive("Line_Bot", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, lineY, -innerD * 0.5f), new Vector3(innerW, 0.02f, lineT), assets.markWhite, false);
+            CreateVisualPrimitive("Line_Left", PrimitiveType.Cube, root.transform,
+                new Vector3(-innerW * 0.5f, lineY, 0f), new Vector3(lineT, 0.02f, innerD), assets.markWhite, false);
+            CreateVisualPrimitive("Line_Right", PrimitiveType.Cube, root.transform,
+                new Vector3(innerW * 0.5f, lineY, 0f), new Vector3(lineT, 0.02f, innerD), assets.markWhite, false);
+            CreateVisualPrimitive("Line_Center", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, lineY, 0f), new Vector3(lineT, 0.02f, innerD), assets.markWhite, false);
+            CreateVisualPrimitive("CenterCircle", PrimitiveType.Cylinder, root.transform,
+                new Vector3(0f, lineY, 0f), new Vector3(2.2f, 0.015f, 2.2f), assets.markWhite, false);
+            CreateVisualPrimitive("CenterCircleInner", PrimitiveType.Cylinder, root.transform,
+                new Vector3(0f, lineY + 0.006f, 0f), new Vector3(1.92f, 0.015f, 1.92f), assets.courtSurface, false);
+
+            // Two basketball hoop stanchions at opposite ends (-X and +X)
+            for (int side = -1; side <= 1; side += 2)
+            {
+                float postX = side * (innerW * 0.5f + 0.35f);
+                float boardX = side * (innerW * 0.5f - 0.15f);
+                float rimX = side * (innerW * 0.5f - 0.52f);
+
+                CreateVisualPrimitive($"HoopPost_{side}", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(postX, 1.75f, 0f), new Vector3(0.14f, 1.65f, 0.14f), assets.signalPole);
+                CreateVisualPrimitive($"HoopArm_{side}", PrimitiveType.Cube, root.transform,
+                    new Vector3((postX + boardX) * 0.5f, 3.15f, 0f), new Vector3(0.60f, 0.12f, 0.12f), assets.signalPole);
+                CreateVisualPrimitive($"Backboard_{side}", PrimitiveType.Cube, root.transform,
+                    new Vector3(boardX, 3.30f, 0f), new Vector3(0.08f, 1.15f, 1.75f), assets.markWhite);
+                CreateVisualPrimitive($"HoopRim_{side}", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(rimX, 2.95f, 0f), new Vector3(0.55f, 0.05f, 0.55f), assets.shopAwnings[0], false);
+            }
+
+            // Sideline spectator benches + corner shade trees
+            Vector3 benchL = root.transform.TransformPoint(new Vector3(-2.4f, 0.14f, fullD * 0.5f - 0.45f));
+            Vector3 benchR = root.transform.TransformPoint(new Vector3(2.4f, 0.14f, fullD * 0.5f - 0.45f));
+            InstantiateProp(assets.streetBenchPrefab, root.transform, "CourtBench_L", benchL, root.transform.rotation, Vector3.one);
+            InstantiateProp(assets.streetBenchPrefab, root.transform, "CourtBench_R", benchR, root.transform.rotation, Vector3.one);
+
+            Vector3[] treeCorners =
+            {
+                new Vector3(-fullW * 0.46f, 0.14f, -fullD * 0.45f),
+                new Vector3(fullW * 0.46f, 0.14f, -fullD * 0.45f)
+            };
+            for (int t = 0; t < treeCorners.Length; t++)
+            {
+                Vector3 worldTree = root.transform.TransformPoint(treeCorners[t]);
+                InstantiateProp(assets.treePrefab, root.transform, $"CourtTree_{t}", worldTree, Quaternion.Euler(0f, t * 70f, 0f), Vector3.one * 0.85f);
+            }
+        }
+
+        private static void CreateParkPlazaGameObject(
+            string objName,
+            Transform parent,
+            BuildingFootprint fp,
+            SmartCityAssetBundle assets,
+            System.Random rng)
+        {
+            GameObject root = new GameObject(objName);
+            root.transform.SetParent(parent, false);
+            root.transform.position = new Vector3(fp.center.x, GroundY, fp.center.y);
+            root.transform.rotation = Quaternion.Euler(0f, fp.yawDegrees, 0f);
+
+            GetOrientedLocalDimensions(fp, out float fullW, out float fullD);
+
+            // Stone border + lush green turf lawn
+            CreateVisualPrimitive("ParkBorder", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.07f, 0f), new Vector3(fullW, 0.14f, fullD), assets.curb, false);
+            CreateVisualPrimitive("ParkLawn", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.14f, 0f), new Vector3(fullW - 0.6f, 0.06f, fullD - 0.6f), assets.parkTurf, false);
+
+            // Crisscrossing paved footpaths + central circular plaza
+            CreateVisualPrimitive("Path_NS", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.18f, 0f), new Vector3(1.55f, 0.04f, fullD - 0.5f), assets.sidewalk, false);
+            CreateVisualPrimitive("Path_EW", PrimitiveType.Cube, root.transform,
+                new Vector3(0f, 0.18f, 0f), new Vector3(fullW - 0.5f, 0.04f, 1.55f), assets.sidewalk, false);
+            CreateVisualPrimitive("CenterPad", PrimitiveType.Cylinder, root.transform,
+                new Vector3(0f, 0.18f, 0f), new Vector3(3.8f, 0.04f, 3.8f), assets.sidewalk, false);
+
+            // Centerpiece: alternate between a charming Park Gazebo and a decorative Shimmering Pond
+            if (fp.matIndex % 2 == 0)
+            {
+                // Park Gazebo Pavilion
+                CreateVisualPrimitive("GazeboFloor", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 0.30f, 0f), new Vector3(3.1f, 0.12f, 3.1f), assets.curb);
+                for (int p = 0; p < 4; p++)
+                {
+                    float ang = (p * 90f + 45f) * Mathf.Deg2Rad;
+                    CreateVisualPrimitive($"GazeboPost_{p}", PrimitiveType.Cylinder, root.transform,
+                        new Vector3(Mathf.Cos(ang) * 1.15f, 1.45f, Mathf.Sin(ang) * 1.15f),
+                        new Vector3(0.14f, 1.15f, 0.14f), assets.trunk);
+                }
+                CreateVisualPrimitive("GazeboRoofLower", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 2.75f, 0f), new Vector3(3.5f, 0.20f, 3.5f), assets.shopAwnings[1]);
+                CreateVisualPrimitive("GazeboRoofCap", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 3.05f, 0f), new Vector3(2.1f, 0.22f, 2.1f), assets.buildingTrim);
+            }
+            else
+            {
+                // Decorative Park Pond
+                CreateVisualPrimitive("PondRim", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 0.26f, 0f), new Vector3(3.5f, 0.14f, 3.5f), assets.curb);
+                CreateVisualPrimitive("PondWater", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 0.30f, 0f), new Vector3(3.05f, 0.08f, 3.05f), assets.waterSurface, false);
+                CreateVisualPrimitive("PondFeatureRock", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0f, 0.42f, 0f), new Vector3(0.85f, 0.55f, 0.85f), assets.buildingTrim);
+            }
+
+            // 4 corner tree groves + inward-facing benches + park lamp
+            Vector3[] treeLocals =
+            {
+                new Vector3(-fullW * 0.32f, 0.17f, -fullD * 0.32f),
+                new Vector3(fullW * 0.32f, 0.17f, -fullD * 0.32f),
+                new Vector3(-fullW * 0.32f, 0.17f, fullD * 0.32f),
+                new Vector3(fullW * 0.32f, 0.17f, fullD * 0.32f)
+            };
+            for (int t = 0; t < treeLocals.Length; t++)
+            {
+                float tScale = 0.78f + (float)(rng.NextDouble() * 0.30);
+                Vector3 worldTree = root.transform.TransformPoint(treeLocals[t]);
+                InstantiateProp(assets.treePrefab, root.transform, $"ParkTree_{t}", worldTree, Quaternion.Euler(0f, t * 83f, 0f), Vector3.one * tScale);
+            }
+
+            Vector3 bench1 = root.transform.TransformPoint(new Vector3(-2.3f, 0.18f, 0.95f));
+            Vector3 bench2 = root.transform.TransformPoint(new Vector3(2.3f, 0.18f, -0.95f));
+            InstantiateProp(assets.streetBenchPrefab, root.transform, "ParkBench_0", bench1, root.transform.rotation * Quaternion.Euler(0f, 180f, 0f), Vector3.one * 0.92f);
+            InstantiateProp(assets.streetBenchPrefab, root.transform, "ParkBench_1", bench2, root.transform.rotation, Vector3.one * 0.92f);
+
+            Vector3 lampWorld = root.transform.TransformPoint(new Vector3(1.25f, 0.18f, 1.25f));
+            InstantiateProp(assets.streetLightPrefab, root.transform, "ParkLamp", lampWorld, root.transform.rotation * Quaternion.Euler(0f, -45f, 0f), Vector3.one * 0.80f);
         }
 
         private static GameObject CreateVisualPrimitive(
@@ -1339,7 +2801,8 @@ namespace SmartCityTraffic.Editor
             float leftRightOffsetMin,
             float leftRightOffsetMax,
             float y,
-            float uvScale)
+            float uvScale,
+            bool respectDrivewayCutouts = false)
         {
             if (pts == null || pts.Length < 2)
             {
@@ -1368,6 +2831,16 @@ namespace SmartCityTraffic.Editor
                 Vector3 b1 = p1 + r1 * leftRightOffsetMax;
                 a0.y = y; b0.y = y; a1.y = y; b1.y = y;
 
+                if (respectDrivewayCutouts && ActiveDrivewayCutouts.Count > 0)
+                {
+                    Vector3 mid = (a0 + b0 + a1 + b1) * 0.25f;
+                    if (IsInsideDrivewayCutout(mid, -0.05f, 1.8f))
+                    {
+                        accDist += segLen;
+                        continue;
+                    }
+                }
+
                 float v0 = accDist * uvScale;
                 float v1 = (accDist + segLen) * uvScale;
                 float u0 = leftRightOffsetMin * uvScale;
@@ -1386,7 +2859,8 @@ namespace SmartCityTraffic.Editor
             MeshBuilderBuffer sidewalkBuf,
             Vector3[] centerPts,
             float halfRoadWidth,
-            bool rightSide)
+            bool rightSide,
+            bool respectDrivewayCutouts = true)
         {
             float sign = rightSide ? 1f : -1f;
             Vector3[] edgePts = new Vector3[centerPts.Length];
@@ -1397,14 +2871,15 @@ namespace SmartCityTraffic.Editor
                 edgePts[i] = centerPts[i] + right * (sign * halfRoadWidth);
             }
 
-            AppendCurbAndSidewalkStripFromEdge(curbBuf, sidewalkBuf, edgePts, outwardIsRight: rightSide);
+            AppendCurbAndSidewalkStripFromEdge(curbBuf, sidewalkBuf, edgePts, outwardIsRight: rightSide, respectDrivewayCutouts: respectDrivewayCutouts);
         }
 
         private static void AppendCurbAndSidewalkStripFromEdge(
             MeshBuilderBuffer curbBuf,
             MeshBuilderBuffer sidewalkBuf,
             Vector3[] roadEdgePts,
-            bool outwardIsRight)
+            bool outwardIsRight,
+            bool respectDrivewayCutouts = true)
         {
             if (roadEdgePts == null || roadEdgePts.Length < 2)
             {
@@ -1422,6 +2897,16 @@ namespace SmartCityTraffic.Editor
                 if (segLen < 1e-4f)
                 {
                     continue;
+                }
+
+                if (respectDrivewayCutouts && ActiveDrivewayCutouts.Count > 0)
+                {
+                    Vector3 mid = (p0 + p1) * 0.5f;
+                    if (IsInsideDrivewayCutout(mid, -0.05f, 1.8f))
+                    {
+                        accDist += segLen;
+                        continue;
+                    }
                 }
 
                 Vector3 t0 = GetPointTangent(roadEdgePts, i);

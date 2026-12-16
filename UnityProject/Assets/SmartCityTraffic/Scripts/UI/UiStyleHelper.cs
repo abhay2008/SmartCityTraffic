@@ -5,38 +5,55 @@ namespace SmartCityTraffic.UI
 {
     public static class UiStyleHelper
     {
-        public static readonly Color PanelBackground = new Color(0.07f, 0.09f, 0.12f, 0.88f);
-        public static readonly Color PanelBorder = new Color(0.24f, 0.34f, 0.46f, 0.78f);
-        public static readonly Color SectionBackground = new Color(0.11f, 0.14f, 0.19f, 0.90f);
-        public static readonly Color HeaderBackground = new Color(0.05f, 0.07f, 0.10f, 0.95f);
+        public static readonly Color PanelBackground = new Color(0.06f, 0.09f, 0.14f, 0.94f);
+        public static readonly Color PanelBorder = new Color(0.28f, 0.62f, 0.88f, 0.88f);
+        public static readonly Color SectionBackground = new Color(0.10f, 0.14f, 0.22f, 0.95f);
+        public static readonly Color HeaderBackground = new Color(0.04f, 0.07f, 0.12f, 0.98f);
 
-        public static readonly Color ButtonNormal = new Color(0.17f, 0.22f, 0.29f, 1.0f);
-        public static readonly Color ButtonHover = new Color(0.24f, 0.30f, 0.39f, 1.0f);
-        public static readonly Color ButtonActive = new Color(0.12f, 0.56f, 0.78f, 1.0f);
-        public static readonly Color ButtonAlert = new Color(0.76f, 0.32f, 0.14f, 1.0f);
-        public static readonly Color ButtonDanger = new Color(0.58f, 0.18f, 0.20f, 1.0f);
+        public static readonly Color ButtonNormal = new Color(0.19f, 0.27f, 0.38f, 1.0f);
+        public static readonly Color ButtonHover = new Color(0.28f, 0.39f, 0.54f, 1.0f);
+        public static readonly Color ButtonActive = new Color(0.05f, 0.62f, 0.88f, 1.0f);
+        public static readonly Color ButtonAlert = new Color(0.90f, 0.46f, 0.10f, 1.0f);
+        public static readonly Color ButtonDanger = new Color(0.80f, 0.20f, 0.24f, 1.0f);
 
-        public static readonly Color TextPrimary = new Color(0.94f, 0.96f, 0.98f, 1.0f);
-        public static readonly Color TextMuted = new Color(0.68f, 0.74f, 0.82f, 1.0f);
-        public static readonly Color AccentCyan = new Color(0.32f, 0.85f, 0.98f, 1.0f);
-        public static readonly Color AccentGreen = new Color(0.24f, 0.88f, 0.48f, 1.0f);
-        public static readonly Color AccentAmber = new Color(1.0f, 0.74f, 0.18f, 1.0f);
-        public static readonly Color AccentRed = new Color(0.96f, 0.28f, 0.28f, 1.0f);
+        public static readonly Color TextPrimary = new Color(0.98f, 0.99f, 1.0f, 1.0f);
+        public static readonly Color TextMuted = new Color(0.56f, 0.84f, 0.99f, 1.0f);
+        public static readonly Color AccentCyan = new Color(0.38f, 0.92f, 1.0f, 1.0f);
+        public static readonly Color AccentGreen = new Color(0.28f, 0.92f, 0.56f, 1.0f);
+        public static readonly Color AccentAmber = new Color(1.0f, 0.78f, 0.24f, 1.0f);
+        public static readonly Color AccentRed = new Color(0.98f, 0.34f, 0.34f, 1.0f);
+
+        private static Font _cachedFont;
 
         public static Font GetDefaultFont()
         {
-            Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-            if (font == null)
+            if (_cachedFont != null)
             {
-                font = Resources.GetBuiltinResource<Font>("Arial.ttf");
+                return _cachedFont;
             }
 
-            if (font == null)
+            // Prefer crisp native macOS/system sans-serif typography for high HUD readability
+            string[] preferredFonts = { "SF Pro Text", "SF Pro Display", "Helvetica Neue", "Avenir Next", "Arial" };
+            try
             {
-                font = Font.CreateDynamicFontFromOSFont("Helvetica", 16);
+                _cachedFont = Font.CreateDynamicFontFromOSFont(preferredFonts, 18);
+            }
+            catch
+            {
+                _cachedFont = null;
             }
 
-            return font;
+            if (_cachedFont == null)
+            {
+                _cachedFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            }
+
+            if (_cachedFont == null)
+            {
+                _cachedFont = Resources.GetBuiltinResource<Font>("Arial.ttf");
+            }
+
+            return _cachedFont;
         }
 
         public static RectTransform CreatePanel(string name, Transform parent, Color backgroundColor)
@@ -89,6 +106,11 @@ namespace SmartCityTraffic.UI
             text.horizontalOverflow = HorizontalWrapMode.Wrap;
             text.verticalOverflow = VerticalWrapMode.Overflow;
             text.raycastTarget = false;
+
+            Shadow shadow = go.AddComponent<Shadow>();
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.65f);
+            shadow.effectDistance = new Vector2(1f, -1f);
+
             return text;
         }
 
@@ -105,11 +127,14 @@ namespace SmartCityTraffic.UI
 
             Image img = go.GetComponent<Image>();
             img.color = normalColor;
+            img.raycastTarget = true;
 
             Button btn = go.GetComponent<Button>();
+            btn.interactable = true;
             btn.targetGraphic = img;
             btn.navigation = new Navigation { mode = Navigation.Mode.None };
             ApplyButtonColors(btn, normalColor);
+            AddPanelBorder(go.GetComponent<RectTransform>(), new Color(0.45f, 0.65f, 0.85f, 0.35f), 1.0f);
 
             labelText = CreateText("Label", go.transform, label, fontSize, TextPrimary, FontStyle.Bold, TextAnchor.MiddleCenter);
             StretchToParent(labelText.rectTransform, 4f, 4f, 2f, 2f);
@@ -124,12 +149,16 @@ namespace SmartCityTraffic.UI
             float maxValue,
             float initialValue)
         {
-            GameObject root = new GameObject(name, typeof(RectTransform));
+            GameObject root = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
             root.transform.SetParent(parent, false);
+            Image hitArea = root.GetComponent<Image>();
+            hitArea.color = new Color(0f, 0f, 0f, 0.001f);
+            hitArea.raycastTarget = true;
             RectTransform rootRect = root.GetComponent<RectTransform>();
             rootRect.sizeDelta = new Vector2(0f, 22f);
 
             RectTransform bgRect = CreatePanel("Background", root.transform, new Color(0.15f, 0.18f, 0.24f, 1f));
+            bgRect.GetComponent<Image>().raycastTarget = false;
             bgRect.anchorMin = new Vector2(0f, 0.34f);
             bgRect.anchorMax = new Vector2(1f, 0.66f);
             bgRect.offsetMin = Vector2.zero;
@@ -144,6 +173,7 @@ namespace SmartCityTraffic.UI
             fillAreaRect.offsetMax = new Vector2(-4f, 0f);
 
             RectTransform fillRect = CreatePanel("Fill", fillArea.transform, ButtonActive);
+            fillRect.GetComponent<Image>().raycastTarget = false;
             fillRect.anchorMin = Vector2.zero;
             fillRect.anchorMax = Vector2.one;
             fillRect.offsetMin = Vector2.zero;
@@ -165,6 +195,7 @@ namespace SmartCityTraffic.UI
             handleRect.sizeDelta = new Vector2(14f, 0f);
 
             Slider slider = root.AddComponent<Slider>();
+            slider.interactable = true;
             slider.navigation = new Navigation { mode = Navigation.Mode.None };
             slider.fillRect = fillRect;
             slider.handleRect = handleRect;

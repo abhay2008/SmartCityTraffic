@@ -430,9 +430,11 @@ namespace SmartCityTraffic.TrafficAI
                     ? nearBestPlans[rng.Next(nearBestPlans.Count)]
                     : nearBestPlans[0];
 
-                // Occasional bounded secondary-corridor probe (<= 1.35x fastest) so bypass corridors
-                // (e.g. Seg_Bypass_SW -> JT_2 -> Seg_Loop_SE) receive realistic minor flow without loops.
-                if (rng != null && chosenPlan.lanes.Count > 2 && rng.NextDouble() < 0.14)
+                // Bounded secondary-corridor probe (<= 1.70x fastest) so one-way bypass corridors
+                // (e.g. Seg_Bypass_SW -> JT_2 -> Seg_Loop_SE and Seg_Relief_NE) receive steady,
+                // visible flow alongside the main arterial without creating loops.
+                double altProbeChance = rushHourBias ? 0.48 : 0.38;
+                if (rng != null && chosenPlan.lanes.Count > 2 && rng.NextDouble() < altProbeChance)
                 {
                     HashSet<string> penalizedCorridors = new HashSet<string>();
                     for (int i = 1; i < chosenPlan.lanes.Count - 1; i++)
@@ -446,7 +448,7 @@ namespace SmartCityTraffic.TrafficAI
 
                     if (penalizedCorridors.Count > 0)
                     {
-                        float altCutoff = minTime * 1.35f;
+                        float altCutoff = minTime * 1.70f;
                         RoutePlan bestAlt = null;
                         for (int s = 0; s < candidateStartLanes.Count; s++)
                         {
@@ -466,7 +468,7 @@ namespace SmartCityTraffic.TrafficAI
                                     rng,
                                     0.10f,
                                     penalizedCorridors,
-                                    3.0f);
+                                    3.5f);
 
                                 if (alt != null && alt.IsValid && alt.estimatedTravelTimeSeconds <= altCutoff)
                                 {
@@ -698,6 +700,17 @@ namespace SmartCityTraffic.TrafficAI
 
             float connTime = conn.TotalLength / connSpeed;
             float laneTime = nextLane.TotalLength / laneSpeed;
+
+            // Congestion-aware weighting: when a main arterial builds up occupancy during live simulation,
+            // naturally divert newly spawned traffic onto open one-way bypass corridors.
+            if (!nextLane.isSinkLane)
+            {
+                float occ = nextLane.GetOccupancy();
+                if (occ > 0.05f)
+                {
+                    laneTime *= (1.0f + 0.85f * occ * occ);
+                }
+            }
 
             float turnPenalty = 0f;
             if (conn.turnType == TurnType.Left)

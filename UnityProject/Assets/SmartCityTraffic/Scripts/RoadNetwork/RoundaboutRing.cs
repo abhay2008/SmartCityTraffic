@@ -7,18 +7,20 @@ namespace SmartCityTraffic.RoadNetwork
     public class RoundaboutRing : MonoBehaviour
     {
         [Header("Geometry & Thresholds")]
-        public Vector3 centerPosition = new Vector3(20f, 0f, 48f);
+        public Vector3 centerPosition = new Vector3(0f, 0f, 4f);
         public float centerIslandRadius = 10.0f;
         public float ringRadius = 14.0f;
         public float outerApronRadius = 17.5f;
 
         [Header("Yield-on-Entry Gap Rules")]
-        public float criticalGapMeters = 15.0f;
-        public float criticalTtcSeconds = 2.1f;
-        public float deadlockWaitThresholdSeconds = 18.0f;
-        public float deadlockImmediateClearMeters = 8.5f;
+        public float criticalGapMeters = 10.5f;
+        public float criticalTtcSeconds = 1.55f;
+        public float deadlockWaitThresholdSeconds = 8.0f;
+        public float deadlockImmediateClearMeters = 6.5f;
+        public float maxEntryRingOccupancy = 0.62f;
+        public float downstreamClearanceMeters = 11.0f;
 
-        [Header("Circulating CCW Arcs")]
+        [Header("Circulating CW Arcs")]
         public List<LaneSegment> circulatingArcs = new List<LaneSegment>();
 
         public float GetCirculatingOccupancy()
@@ -242,6 +244,13 @@ namespace SmartCityTraffic.RoadNetwork
                 }
             }
 
+            // Anti-gridlock saturation gate: never admit new vehicles when the circulating ring is saturated,
+            // allowing circulating traffic to drain cleanly out of exits and preventing circular lockups.
+            if (GetCirculatingOccupancy() >= maxEntryRingOccupancy)
+            {
+                return false;
+            }
+
             if (minGapMeters >= criticalGapMeters && minTtcSeconds >= criticalTtcSeconds)
             {
                 return true;
@@ -268,10 +277,13 @@ namespace SmartCityTraffic.RoadNetwork
             ref float minTtcSeconds)
         {
             float vehAngle = GetWorldAngleRad(vehPos);
-            float ccwDeltaToEntry = NormalizeAngle0To2Pi(targetAngle - vehAngle);
-            float downstreamArc = (2f * Mathf.PI - ccwDeltaToEntry) * ringRadius;
+            // Clockwise (CW) Indian LHT yield-to-right gap: approaching vehicles have larger angle than entry
+            float cwDeltaToEntry = NormalizeAngle0To2Pi(vehAngle - targetAngle);
+            float downstreamArc = (2f * Mathf.PI - cwDeltaToEntry) * ringRadius;
 
-            if (downstreamArc < 3.5f)
+            // Check for vehicles immediately downstream of the entry mouth (or queued/slow on the target arc)
+            // so entering traffic never dives into the tail of a stopped circulating queue.
+            if (downstreamArc < 5.5f || (downstreamArc < downstreamClearanceMeters && v.Speed <= 3.5f))
             {
                 float clearance = Mathf.Max(0f, downstreamArc - v.Length * 0.5f);
                 if (clearance < minGapMeters)
@@ -279,10 +291,29 @@ namespace SmartCityTraffic.RoadNetwork
                     minGapMeters = clearance;
                 }
 
+                if (v.Speed <= 3.5f)
+                {
+                    minTtcSeconds = 0f;
+                }
+
                 return;
             }
 
-            float rawGapMeters = ccwDeltaToEntry * ringRadius;
+            // Signal-free fast-flow optimization: if an approaching circulating vehicle is already
+            // scheduled to exit the roundabout BEFORE reaching this entry point, don't needlessly yield to it.
+            if (v is IRoutedRoadVehicle routed &&
+                routed.UpcomingConnector != null &&
+                routed.UpcomingConnector.isRoundaboutExit)
+            {
+                float exitAngle = GetWorldAngleRad(routed.UpcomingConnector.StartPoint);
+                float cwDeltaToExit = NormalizeAngle0To2Pi(vehAngle - exitAngle);
+                if (cwDeltaToExit + 0.08f < cwDeltaToEntry)
+                {
+                    return;
+                }
+            }
+
+            float rawGapMeters = cwDeltaToEntry * ringRadius;
             float gapMeters = Mathf.Max(0f, rawGapMeters - v.Length * 0.5f);
             if (gapMeters < minGapMeters)
             {

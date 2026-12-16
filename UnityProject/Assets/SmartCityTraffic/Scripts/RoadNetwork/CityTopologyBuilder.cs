@@ -41,99 +41,100 @@ namespace SmartCityTraffic.RoadNetwork
             Transform lanesRoot = CreateContainer(root, "Lanes");
             Transform connectorsRoot = CreateContainer(root, "Connectors");
 
-            // 1. Junction Nodes (SPEC 4.2)
-            IntersectionNode j4A = CreateIntersection(graph, intersectionsRoot, "J4_A", IntersectionType.FourWay, new Vector3(-76f, 0f, -18f), ClearanceFourWay, true);
-            IntersectionNode j4B = CreateIntersection(graph, intersectionsRoot, "J4_B", IntersectionType.FourWay, new Vector3(-6f, 0f, -8f), ClearanceFourWay, true);
-            IntersectionNode j4C = CreateIntersection(graph, intersectionsRoot, "J4_C", IntersectionType.FourWay, new Vector3(74f, 0f, -20f), ClearanceFourWay, true);
-            IntersectionNode jt1 = CreateIntersection(graph, intersectionsRoot, "JT_1", IntersectionType.TJunction, new Vector3(-64f, 0f, 44f), ClearanceTJunction, true);
-            IntersectionNode jt2 = CreateIntersection(graph, intersectionsRoot, "JT_2", IntersectionType.TJunction, new Vector3(6f, 0f, -68f), ClearanceTJunction, true);
-            IntersectionNode rb1 = CreateIntersection(graph, intersectionsRoot, "RB_1", IntersectionType.Roundabout, new Vector3(20f, 0f, 48f), ClearanceRoundabout, false);
+            // 1. Junction Nodes — Roundabout RB_1 dead-center at (0, 0, 4) matching the city overview pivot
+            IntersectionNode j4A = CreateIntersection(graph, intersectionsRoot, "J4_A", IntersectionType.FourWay, new Vector3(-78f, 0f, -40f), ClearanceFourWay, true);
+            IntersectionNode j4B = CreateIntersection(graph, intersectionsRoot, "J4_B", IntersectionType.FourWay, new Vector3(0f, 0f, -48f), ClearanceFourWay, true);
+            IntersectionNode j4C = CreateIntersection(graph, intersectionsRoot, "J4_C", IntersectionType.FourWay, new Vector3(78f, 0f, -40f), ClearanceFourWay, true);
+            IntersectionNode jt1 = CreateIntersection(graph, intersectionsRoot, "JT_1", IntersectionType.TJunction, new Vector3(-74f, 0f, 26f), ClearanceTJunction, true);
+            IntersectionNode jt2 = CreateIntersection(graph, intersectionsRoot, "JT_2", IntersectionType.TJunction, new Vector3(0f, 0f, -94f), ClearanceTJunction, true);
+            IntersectionNode rb1 = CreateIntersection(graph, intersectionsRoot, "RB_1", IntersectionType.Roundabout, new Vector3(0f, 0f, 4f), ClearanceRoundabout, false);
 
             RoundaboutRing rbRing = rb1.gameObject.AddComponent<RoundaboutRing>();
             rbRing.centerPosition = rb1.centerPosition;
             rbRing.centerIslandRadius = RoundaboutCenterIslandRadius;
             rbRing.ringRadius = RoundaboutRingRadius;
             rbRing.outerApronRadius = RoundaboutOuterApronRadius;
-            rbRing.criticalGapMeters = 15.0f;
-            rbRing.criticalTtcSeconds = 2.1f;
-            rbRing.deadlockWaitThresholdSeconds = 18.0f;
-            rbRing.deadlockImmediateClearMeters = 8.5f;
+            rbRing.criticalGapMeters = 10.5f;
+            rbRing.criticalTtcSeconds = 1.55f;
+            rbRing.deadlockWaitThresholdSeconds = 8.0f;
+            rbRing.deadlockImmediateClearMeters = 6.5f;
+            rbRing.maxEntryRingOccupancy = 0.62f;
             rb1.roundaboutRing = rbRing;
 
-            // 2. Boundary Gates (SPEC 4.3)
-            BoundaryGate gateW = CreateGate(graph, gatesRoot, "Gate_W", new Vector3(-146f, 0f, -22f), true, true, "J4_A");
-            BoundaryGate gateE = CreateGate(graph, gatesRoot, "Gate_E", new Vector3(146f, 0f, -22f), true, true, "J4_C");
-            BoundaryGate gateNW = CreateGate(graph, gatesRoot, "Gate_NW", new Vector3(-140f, 0f, 48f), true, false, "JT_1");
-            BoundaryGate gateN = CreateGate(graph, gatesRoot, "Gate_N", new Vector3(20f, 0f, 96f), true, true, "RB_1");
+            // 2. Boundary Gates
+            BoundaryGate gateW = CreateGate(graph, gatesRoot, "Gate_W", new Vector3(-146f, 0f, -40f), true, true, "J4_A");
+            BoundaryGate gateE = CreateGate(graph, gatesRoot, "Gate_E", new Vector3(146f, 0f, -40f), true, true, "J4_C");
+            BoundaryGate gateNW = CreateGate(graph, gatesRoot, "Gate_NW", new Vector3(-142f, 0f, 30f), true, false, "JT_1");
+            BoundaryGate gateN = CreateGate(graph, gatesRoot, "Gate_N", new Vector3(0f, 0f, 84f), true, true, "RB_1");
 
-            // 3. Corridors & Lanes (SPEC 4.4)
+            // 3. Corridors & Lanes
             CorridorSegmentData cWJ4A = CreateCorridor(
                 graph, lanesRoot, "C_W_J4A", "Gate_W", "J4_A", false, 2, 14.0f, 13.9f,
                 ClearanceGate, ClearanceFourWay,
-                new[] { P(-146f, -22f), P(-112f, -14f), P(-76f, -18f) });
+                new[] { P(-146f, -40f), P(-112f, -38f), P(-78f, -40f) });
 
             CorridorSegmentData cJ4AJ4B = CreateCorridor(
                 graph, lanesRoot, "C_J4A_J4B", "J4_A", "J4_B", false, 2, 14.0f, 13.9f,
                 ClearanceFourWay, ClearanceFourWay,
-                new[] { P(-76f, -18f), P(-42f, -4f), P(-6f, -8f) });
+                new[] { P(-78f, -40f), P(-40f, -42f), P(0f, -48f) });
 
             CorridorSegmentData cJ4BJ4C = CreateCorridor(
                 graph, lanesRoot, "C_J4B_J4C", "J4_B", "J4_C", false, 2, 14.0f, 13.9f,
                 ClearanceFourWay, ClearanceFourWay,
-                new[] { P(-6f, -8f), P(34f, -20f), P(74f, -20f) });
+                new[] { P(0f, -48f), P(40f, -42f), P(78f, -40f) });
 
             CorridorSegmentData cJ4CE = CreateCorridor(
                 graph, lanesRoot, "C_J4C_E", "J4_C", "Gate_E", false, 2, 14.0f, 13.9f,
                 ClearanceFourWay, ClearanceGate,
-                new[] { P(74f, -20f), P(110f, -16f), P(146f, -22f) });
+                new[] { P(78f, -40f), P(112f, -38f), P(146f, -40f) });
 
             CorridorSegmentData cJT1J4A = CreateCorridor(
                 graph, lanesRoot, "C_JT1_J4A", "JT_1", "J4_A", false, 1, 7.0f, 11.1f,
                 ClearanceTJunction, ClearanceFourWay,
-                new[] { P(-64f, 44f), P(-74f, 14f), P(-76f, -18f) });
+                new[] { P(-74f, 26f), P(-78f, -6f), P(-78f, -40f) });
 
             CorridorSegmentData cJT1RB1 = CreateCorridor(
-                graph, lanesRoot, "C_JT1_RB1", "JT_1", "RB_1", false, 1, 7.0f, 11.1f,
+                graph, lanesRoot, "C_JT1_RB1", "JT_1", "RB_1", false, 1, 7.0f, 11.5f,
                 ClearanceTJunction, ClearanceRoundabout,
-                new[] { P(-64f, 44f), P(-22f, 56f), P(20f, 48f) });
+                new[] { P(-74f, 26f), P(-38f, 18f), P(0f, 4f) });
 
             CorridorSegmentData cRB1N = CreateCorridor(
-                graph, lanesRoot, "C_RB1_N", "RB_1", "Gate_N", false, 1, 7.0f, 11.1f,
+                graph, lanesRoot, "C_RB1_N", "RB_1", "Gate_N", false, 1, 7.0f, 11.5f,
                 ClearanceRoundabout, ClearanceGate,
-                new[] { P(20f, 48f), P(20f, 72f), P(20f, 96f) });
+                new[] { P(0f, 4f), P(0f, 44f), P(0f, 84f) });
 
             CorridorSegmentData cJ4BRB1 = CreateCorridor(
-                graph, lanesRoot, "C_J4B_RB1", "J4_B", "RB_1", false, 1, 7.0f, 11.1f,
+                graph, lanesRoot, "C_J4B_RB1", "J4_B", "RB_1", false, 1, 7.0f, 11.5f,
                 ClearanceFourWay, ClearanceRoundabout,
-                new[] { P(-6f, -8f), P(4f, 22f), P(20f, 48f) });
+                new[] { P(0f, -48f), P(0f, -22f), P(0f, 4f) });
 
             CorridorSegmentData cJ4BJT2 = CreateCorridor(
                 graph, lanesRoot, "C_J4B_JT2", "J4_B", "JT_2", false, 1, 7.0f, 11.1f,
                 ClearanceFourWay, ClearanceTJunction,
-                new[] { P(-6f, -8f), P(-2f, -38f), P(6f, -68f) });
+                new[] { P(0f, -48f), P(0f, -71f), P(0f, -94f) });
 
             // 4 Strategic One-Ways
             CorridorSegmentData segBypassSW = CreateCorridor(
                 graph, lanesRoot, "Seg_Bypass_SW", "J4_A", "JT_2", true, 2, 7.0f, 13.9f,
                 ClearanceFourWay, ClearanceTJunction,
-                new[] { P(-76f, -18f), P(-66f, -64f), P(-28f, -74f), P(6f, -68f) });
+                new[] { P(-78f, -40f), P(-68f, -80f), P(-34f, -94f), P(0f, -94f) });
 
             CorridorSegmentData segLoopSE = CreateCorridor(
                 graph, lanesRoot, "Seg_Loop_SE", "JT_2", "J4_C", true, 2, 7.0f, 13.9f,
                 ClearanceTJunction, ClearanceFourWay,
-                new[] { P(6f, -68f), P(48f, -72f), P(76f, -52f), P(74f, -20f) });
+                new[] { P(0f, -94f), P(36f, -94f), P(70f, -78f), P(78f, -40f) });
 
             CorridorSegmentData segFeederNW = CreateCorridor(
                 graph, lanesRoot, "Seg_Feeder_NW", "Gate_NW", "JT_1", true, 1, 4.2f, 11.1f,
                 ClearanceGate, ClearanceTJunction,
-                new[] { P(-140f, 48f), P(-102f, 52f), P(-64f, 44f) });
+                new[] { P(-142f, 30f), P(-108f, 30f), P(-74f, 26f) });
 
             CorridorSegmentData segReliefNE = CreateCorridor(
-                graph, lanesRoot, "Seg_Relief_NE", "RB_1", "J4_C", true, 1, 4.2f, 12.5f,
+                graph, lanesRoot, "Seg_Relief_NE", "RB_1", "J4_C", true, 1, 4.2f, 12.8f,
                 ClearanceRoundabout, ClearanceFourWay,
-                new[] { P(20f, 48f), P(68f, 38f), P(78f, 10f), P(74f, -20f) });
+                new[] { P(0f, 4f), P(52f, 8f), P(78f, -8f), P(78f, -40f) });
 
-            // 4. Roundabout RB_1 4 CCW Circulating Arcs (r = 14.0 m)
+            // 4. Roundabout RB_1 4 Clockwise (CW) Circulating Arcs for Indian LHT (r = 14.0 m)
             float thetaSE = AngleAround(rb1.centerPosition, segReliefNE.trimmedCenterlinePoints[0]);
             float thetaN = EnsureGreaterAngle(AngleAround(rb1.centerPosition, cRB1N.trimmedCenterlinePoints[0]), thetaSE);
             float thetaW = EnsureGreaterAngle(AngleAround(rb1.centerPosition, cJT1RB1.trimmedCenterlinePoints[cJT1RB1.trimmedCenterlinePoints.Length - 1]), thetaN);
@@ -141,15 +142,15 @@ namespace SmartCityTraffic.RoadNetwork
             float thetaSENext = thetaSE + Mathf.PI * 2f;
 
             const float halfMouthRad = 0.125f;
-            LaneSegment arcSEN = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_SE_N", thetaSE + halfMouthRad, thetaN - halfMouthRad);
-            LaneSegment arcNW = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_N_W", thetaN + halfMouthRad, thetaW - halfMouthRad);
-            LaneSegment arcWSW = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_W_SW", thetaW + halfMouthRad, thetaSW - halfMouthRad);
-            LaneSegment arcSWSE = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_SW_SE", thetaSW + halfMouthRad, thetaSENext - halfMouthRad);
+            LaneSegment arcNSE = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_N_SE", thetaN - halfMouthRad, thetaSE + halfMouthRad);
+            LaneSegment arcSESW = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_SE_SW", thetaSENext - halfMouthRad, thetaSW + halfMouthRad);
+            LaneSegment arcSWW = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_SW_W", thetaSW - halfMouthRad, thetaW + halfMouthRad);
+            LaneSegment arcWN = CreateRoundaboutArc(graph, lanesRoot, rb1, "RB1_Arc_W_N", thetaW - halfMouthRad, thetaN + halfMouthRad);
 
-            rbRing.circulatingArcs.Add(arcSEN);
-            rbRing.circulatingArcs.Add(arcNW);
-            rbRing.circulatingArcs.Add(arcWSW);
-            rbRing.circulatingArcs.Add(arcSWSE);
+            rbRing.circulatingArcs.Add(arcNSE);
+            rbRing.circulatingArcs.Add(arcSESW);
+            rbRing.circulatingArcs.Add(arcSWW);
+            rbRing.circulatingArcs.Add(arcWN);
 
             // 5. Junction Connectors (SPEC 4.5 & 4.6)
 
@@ -157,18 +158,18 @@ namespace SmartCityTraffic.RoadNetwork
             // W -> E (Straight)
             CreateConnector(graph, connectorsRoot, j4A, cWJ4A.forwardLanes[0], cJ4AJ4B.forwardLanes[0], TurnType.Straight, 13.9f, true);
             CreateConnector(graph, connectorsRoot, j4A, cWJ4A.forwardLanes[1], cJ4AJ4B.forwardLanes[1], TurnType.Straight, 13.9f, true);
-            // W -> N (Left)
-            CreateConnector(graph, connectorsRoot, j4A, cWJ4A.forwardLanes[0], cJT1J4A.reverseLanes[0], TurnType.Left, 8.5f, true);
-            // W -> S (Right)
-            CreateConnector(graph, connectorsRoot, j4A, cWJ4A.forwardLanes[1], segBypassSW.forwardLanes[1], TurnType.Right, 9.5f, true);
+            // W -> N (Left from outer left lane [1])
+            CreateConnector(graph, connectorsRoot, j4A, cWJ4A.forwardLanes[1], cJT1J4A.reverseLanes[0], TurnType.Left, 8.5f, true);
+            // W -> S (Right from inner right lane [0])
+            CreateConnector(graph, connectorsRoot, j4A, cWJ4A.forwardLanes[0], segBypassSW.forwardLanes[1], TurnType.Right, 9.5f, true);
             // E -> W (Straight)
             CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[0], cWJ4A.reverseLanes[0], TurnType.Straight, 13.9f, true);
             CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[1], cWJ4A.reverseLanes[1], TurnType.Straight, 13.9f, true);
-            // E -> N (Right)
-            CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[1], cJT1J4A.reverseLanes[0], TurnType.Right, 8.5f, true);
-            // E -> S (Left fan-out to Seg_Bypass_SW[0] & [1])
-            CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[0], segBypassSW.forwardLanes[0], TurnType.Left, 9.0f, true);
-            CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[0], segBypassSW.forwardLanes[1], TurnType.Left, 9.0f, true);
+            // E -> N (Right from inner right lane [0])
+            CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[0], cJT1J4A.reverseLanes[0], TurnType.Right, 8.5f, true);
+            // E -> S (Left fan-out from outer left lane [1] to Seg_Bypass_SW[0] & [1])
+            CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[1], segBypassSW.forwardLanes[0], TurnType.Left, 9.0f, true);
+            CreateConnector(graph, connectorsRoot, j4A, cJ4AJ4B.reverseLanes[1], segBypassSW.forwardLanes[1], TurnType.Left, 9.0f, true);
             // N -> S (Straight, 1->2 fan-out)
             CreateConnector(graph, connectorsRoot, j4A, cJT1J4A.forwardLanes[0], segBypassSW.forwardLanes[0], TurnType.Straight, 11.1f, true);
             CreateConnector(graph, connectorsRoot, j4A, cJT1J4A.forwardLanes[0], segBypassSW.forwardLanes[1], TurnType.Straight, 11.1f, true);
@@ -183,17 +184,17 @@ namespace SmartCityTraffic.RoadNetwork
             // W -> E (Straight)
             CreateConnector(graph, connectorsRoot, j4B, cJ4AJ4B.forwardLanes[0], cJ4BJ4C.forwardLanes[0], TurnType.Straight, 13.9f, true);
             CreateConnector(graph, connectorsRoot, j4B, cJ4AJ4B.forwardLanes[1], cJ4BJ4C.forwardLanes[1], TurnType.Straight, 13.9f, true);
-            // W -> N (Left)
-            CreateConnector(graph, connectorsRoot, j4B, cJ4AJ4B.forwardLanes[0], cJ4BRB1.forwardLanes[0], TurnType.Left, 8.5f, true);
-            // W -> S (Right)
-            CreateConnector(graph, connectorsRoot, j4B, cJ4AJ4B.forwardLanes[1], cJ4BJT2.forwardLanes[0], TurnType.Right, 8.5f, true);
+            // W -> N (Left from outer left lane [1])
+            CreateConnector(graph, connectorsRoot, j4B, cJ4AJ4B.forwardLanes[1], cJ4BRB1.forwardLanes[0], TurnType.Left, 8.5f, true);
+            // W -> S (Right from inner right lane [0])
+            CreateConnector(graph, connectorsRoot, j4B, cJ4AJ4B.forwardLanes[0], cJ4BJT2.forwardLanes[0], TurnType.Right, 8.5f, true);
             // E -> W (Straight)
             CreateConnector(graph, connectorsRoot, j4B, cJ4BJ4C.reverseLanes[0], cJ4AJ4B.reverseLanes[0], TurnType.Straight, 13.9f, true);
             CreateConnector(graph, connectorsRoot, j4B, cJ4BJ4C.reverseLanes[1], cJ4AJ4B.reverseLanes[1], TurnType.Straight, 13.9f, true);
-            // E -> S (Left)
-            CreateConnector(graph, connectorsRoot, j4B, cJ4BJ4C.reverseLanes[0], cJ4BJT2.forwardLanes[0], TurnType.Left, 8.5f, true);
-            // E -> N (Right)
-            CreateConnector(graph, connectorsRoot, j4B, cJ4BJ4C.reverseLanes[1], cJ4BRB1.forwardLanes[0], TurnType.Right, 8.5f, true);
+            // E -> S (Left from outer left lane [1])
+            CreateConnector(graph, connectorsRoot, j4B, cJ4BJ4C.reverseLanes[1], cJ4BJT2.forwardLanes[0], TurnType.Left, 8.5f, true);
+            // E -> N (Right from inner right lane [0])
+            CreateConnector(graph, connectorsRoot, j4B, cJ4BJ4C.reverseLanes[0], cJ4BRB1.forwardLanes[0], TurnType.Right, 8.5f, true);
             // N -> S (Straight)
             CreateConnector(graph, connectorsRoot, j4B, cJ4BRB1.reverseLanes[0], cJ4BJT2.forwardLanes[0], TurnType.Straight, 11.1f, true);
             // N -> W (Right, 1->2 fan-out)
@@ -224,10 +225,10 @@ namespace SmartCityTraffic.RoadNetwork
             // N -> E (Left, 1->2 fan-out)
             CreateConnector(graph, connectorsRoot, j4C, segReliefNE.forwardLanes[0], cJ4CE.forwardLanes[0], TurnType.Left, 9.0f, true);
             CreateConnector(graph, connectorsRoot, j4C, segReliefNE.forwardLanes[0], cJ4CE.forwardLanes[1], TurnType.Left, 9.0f, true);
-            // S -> E (Right)
-            CreateConnector(graph, connectorsRoot, j4C, segLoopSE.forwardLanes[1], cJ4CE.forwardLanes[1], TurnType.Right, 9.5f, true);
-            // S -> W (Left)
-            CreateConnector(graph, connectorsRoot, j4C, segLoopSE.forwardLanes[0], cJ4BJ4C.reverseLanes[0], TurnType.Left, 9.0f, true);
+            // S -> E (Right into inner right lane [0])
+            CreateConnector(graph, connectorsRoot, j4C, segLoopSE.forwardLanes[1], cJ4CE.forwardLanes[0], TurnType.Right, 9.5f, true);
+            // S -> W (Left into outer left lane [1])
+            CreateConnector(graph, connectorsRoot, j4C, segLoopSE.forwardLanes[0], cJ4BJ4C.reverseLanes[1], TurnType.Left, 9.0f, true);
 
             // --- JT_1 ---
             // W -> E (Straight)
@@ -249,23 +250,23 @@ namespace SmartCityTraffic.RoadNetwork
             CreateConnector(graph, connectorsRoot, jt2, cJ4BJT2.forwardLanes[0], segLoopSE.forwardLanes[0], TurnType.Left, 9.0f, true);
             CreateConnector(graph, connectorsRoot, jt2, cJ4BJT2.forwardLanes[0], segLoopSE.forwardLanes[1], TurnType.Left, 9.0f, true);
 
-            // --- RB_1 (Unsignalized Yield-on-Entry Roundabout) ---
-            // Entry connectors
-            CreateConnector(graph, connectorsRoot, rb1, cRB1N.reverseLanes[0], arcNW, TurnType.Right, 8.5f, false, true, true, false);
-            CreateConnector(graph, connectorsRoot, rb1, cJT1RB1.forwardLanes[0], arcWSW, TurnType.Right, 8.5f, false, true, true, false);
-            CreateConnector(graph, connectorsRoot, rb1, cJ4BRB1.forwardLanes[0], arcSWSE, TurnType.Right, 8.5f, false, true, true, false);
+            // --- RB_1 (Signal-Free Indian LHT Clockwise Yield-to-Right Roundabout) ---
+            // Entry connectors (merge left into CW ring)
+            CreateConnector(graph, connectorsRoot, rb1, cRB1N.reverseLanes[0], arcNSE, TurnType.Left, 10.5f, false, true, true, false);
+            CreateConnector(graph, connectorsRoot, rb1, cJT1RB1.forwardLanes[0], arcWN, TurnType.Left, 10.5f, false, true, true, false);
+            CreateConnector(graph, connectorsRoot, rb1, cJ4BRB1.forwardLanes[0], arcSWW, TurnType.Left, 10.5f, false, true, true, false);
 
-            // Circulating continuation connectors
-            CreateConnector(graph, connectorsRoot, rb1, arcSEN, arcNW, TurnType.Straight, 9.5f, false, true, false, false);
-            CreateConnector(graph, connectorsRoot, rb1, arcNW, arcWSW, TurnType.Straight, 9.5f, false, true, false, false);
-            CreateConnector(graph, connectorsRoot, rb1, arcWSW, arcSWSE, TurnType.Straight, 9.5f, false, true, false, false);
-            CreateConnector(graph, connectorsRoot, rb1, arcSWSE, arcSEN, TurnType.Straight, 9.5f, false, true, false, false);
+            // Circulating CW continuation connectors
+            CreateConnector(graph, connectorsRoot, rb1, arcNSE, arcSESW, TurnType.Straight, 11.5f, false, true, false, false);
+            CreateConnector(graph, connectorsRoot, rb1, arcSESW, arcSWW, TurnType.Straight, 11.5f, false, true, false, false);
+            CreateConnector(graph, connectorsRoot, rb1, arcSWW, arcWN, TurnType.Straight, 11.5f, false, true, false, false);
+            CreateConnector(graph, connectorsRoot, rb1, arcWN, arcNSE, TurnType.Straight, 11.5f, false, true, false, false);
 
-            // Exit connectors
-            CreateConnector(graph, connectorsRoot, rb1, arcSEN, cRB1N.forwardLanes[0], TurnType.Right, 9.0f, false, true, false, true);
-            CreateConnector(graph, connectorsRoot, rb1, arcNW, cJT1RB1.reverseLanes[0], TurnType.Right, 9.0f, false, true, false, true);
-            CreateConnector(graph, connectorsRoot, rb1, arcWSW, cJ4BRB1.reverseLanes[0], TurnType.Right, 9.0f, false, true, false, true);
-            CreateConnector(graph, connectorsRoot, rb1, arcSWSE, segReliefNE.forwardLanes[0], TurnType.Right, 9.5f, false, true, false, true);
+            // Exit connectors (peel off left from CW ring)
+            CreateConnector(graph, connectorsRoot, rb1, arcWN, cRB1N.forwardLanes[0], TurnType.Left, 11.5f, false, true, false, true);
+            CreateConnector(graph, connectorsRoot, rb1, arcSWW, cJT1RB1.reverseLanes[0], TurnType.Left, 11.5f, false, true, false, true);
+            CreateConnector(graph, connectorsRoot, rb1, arcSESW, cJ4BRB1.reverseLanes[0], TurnType.Left, 11.5f, false, true, false, true);
+            CreateConnector(graph, connectorsRoot, rb1, arcNSE, segReliefNE.forwardLanes[0], TurnType.Left, 11.8f, false, true, false, true);
 
             graph.RebuildLookup();
             return graph;
@@ -382,7 +383,7 @@ namespace SmartCityTraffic.RoadNetwork
                 trimmedCenterlinePoints = RoadSplineUtility.SampleTrimmedOffsetPath(controlPoints, trimStart, trimEnd, 0f, false, 48)
             };
 
-            // Forward lanes (fromId -> toId)
+            // Forward lanes (fromId -> toId) — Indian Left-Hand Traffic (negative offsetRight = left side of road)
             for (int laneIdx = 0; laneIdx < lanesPerDir; laneIdx++)
             {
                 float offsetRight;
@@ -392,7 +393,7 @@ namespace SmartCityTraffic.RoadNetwork
                 }
                 else
                 {
-                    offsetRight = (laneIdx + 0.5f) * LaneWidth;
+                    offsetRight = -(laneIdx + 0.5f) * LaneWidth;
                 }
 
                 Vector3[] pts = RoadSplineUtility.SampleTrimmedOffsetPath(controlPoints, trimStart, trimEnd, offsetRight, false, 48);
@@ -406,12 +407,12 @@ namespace SmartCityTraffic.RoadNetwork
                 corridor.forwardLanes.Add(lane);
             }
 
-            // Reverse lanes (toId -> fromId) for 2-way roads
+            // Reverse lanes (toId -> fromId) for 2-way roads — Indian Left-Hand Traffic
             if (!isOneWay)
             {
                 for (int laneIdx = 0; laneIdx < lanesPerDir; laneIdx++)
                 {
-                    float offsetRight = (laneIdx + 0.5f) * LaneWidth;
+                    float offsetRight = -(laneIdx + 0.5f) * LaneWidth;
                     Vector3[] pts = RoadSplineUtility.SampleTrimmedOffsetPath(controlPoints, trimStart, trimEnd, offsetRight, true, 48);
                     string laneId = $"{corridorId}_Rev_L{laneIdx}";
 
@@ -434,12 +435,14 @@ namespace SmartCityTraffic.RoadNetwork
             float startAngleRad,
             float endAngleRad)
         {
+            // Sample CW arc from startAngleRad down to endAngleRad for Indian LHT roundabout
             Vector3[] pts = RoadSplineUtility.SampleCircularArcCCW(
-                rbNode.centerPosition, RoundaboutRingRadius, startAngleRad, endAngleRad, 24);
+                rbNode.centerPosition, RoundaboutRingRadius, endAngleRad, startAngleRad, 24);
+            System.Array.Reverse(pts);
 
             LaneSegment arc = CreateLaneSegment(
                 graph, lanesRoot, laneId, "RB_1_Ring", 0, 1,
-                9.5f, true, true, rbNode.nodeId, rbNode.nodeId, pts);
+                11.5f, true, true, rbNode.nodeId, rbNode.nodeId, pts);
             return arc;
         }
 

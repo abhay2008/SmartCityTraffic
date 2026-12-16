@@ -33,6 +33,19 @@ namespace SmartCityTraffic.Editor
         public Material lightLamp;
         public Material signOneWay;
         public Material signYield;
+        public Material[] shopAwnings;
+        public Material shopGlass;
+        public Material parkingAsphalt;
+        public Material parkTurf;
+        public Material courtSurface;
+        public Material waterSurface;
+        public Material[] parkedCarColors;
+        public Material pedestrianSkin;
+        public Material pedestrianPants;
+        public Material pedestrianShirt;
+        public Material pedestrianFaceHappy;
+        public Material pedestrianFaceNeutral;
+        public Material pedestrianFaceAngry;
 
         public GameObject compactCarPrefab;
         public GameObject sedanPrefab;
@@ -44,6 +57,8 @@ namespace SmartCityTraffic.Editor
         public GameObject treePrefab;
         public GameObject streetBenchPrefab;
         public GameObject planterPrefab;
+        public GameObject pedestrianPrefab;
+        public GameObject pedestrianSignalPostPrefab;
     }
 
     public static class MaterialAndPrefabFactory
@@ -83,10 +98,13 @@ namespace SmartCityTraffic.Editor
             Texture2D sidewalkTex = CreateOrUpdateSidewalkTexture(MaterialsFolder + "/Tex_SidewalkPaver.asset");
             Texture2D oneWayTex = CreateOrUpdateOneWaySignTexture(MaterialsFolder + "/Tex_Sign_OneWay.asset");
             Texture2D yieldTex = CreateOrUpdateYieldSignTexture(MaterialsFolder + "/Tex_Sign_Yield.asset");
+            Texture2D pedFaceHappyTex = CreateOrUpdatePedestrianFaceTexture(MaterialsFolder + "/Tex_PedFace_Happy.asset", 0);
+            Texture2D pedFaceNeutralTex = CreateOrUpdatePedestrianFaceTexture(MaterialsFolder + "/Tex_PedFace_Neutral.asset", 1);
+            Texture2D pedFaceAngryTex = CreateOrUpdatePedestrianFaceTexture(MaterialsFolder + "/Tex_PedFace_Angry.asset", 2);
 
             SmartCityAssetBundle bundle = new SmartCityAssetBundle
             {
-                ground = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Ground.mat", standardShader, Hex("#39423B"), 0.05f, 0.0f),
+                ground = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Ground.mat", standardShader, Hex("#4C6B4E"), 0.05f, 0.0f),
                 asphalt = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Asphalt.mat", standardShader, Hex("#24282E"), 0.15f, 0.0f),
                 markWhite = CreateOrUpdateUnlitMaterial(MaterialsFolder + "/Mat_Mark_White.mat", unlitShader, Hex("#F2F4F7")),
                 markYellow = CreateOrUpdateUnlitMaterial(MaterialsFolder + "/Mat_Mark_Yellow.mat", unlitShader, Hex("#F5B727")),
@@ -98,7 +116,9 @@ namespace SmartCityTraffic.Editor
                     CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_A.mat", standardShader, Hex("#5F6975"), 0.22f, 0.05f),
                     CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_B.mat", standardShader, Hex("#767168"), 0.18f, 0.02f),
                     CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_C.mat", standardShader, Hex("#4B5B6B"), 0.28f, 0.08f),
-                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_D.mat", standardShader, Hex("#7D6B5D"), 0.18f, 0.02f)
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_D.mat", standardShader, Hex("#7D6B5D"), 0.18f, 0.02f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_E.mat", standardShader, Hex("#8A7E72"), 0.16f, 0.02f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_F.mat", standardShader, Hex("#596E78"), 0.24f, 0.06f)
                 },
                 buildingTrim = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_Trim.mat", standardShader, Hex("#333942"), 0.32f, 0.15f),
                 buildingWindow = CreateOrUpdateEmissiveStandardMaterial(MaterialsFolder + "/Mat_Building_Window.mat", standardShader, Hex("#263A4E"), 0.78f, 0.35f, Hex("#16283B")),
@@ -114,7 +134,33 @@ namespace SmartCityTraffic.Editor
                 streetFurniture = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_StreetFurniture.mat", standardShader, Hex("#4C545E"), 0.36f, 0.35f),
                 lightLamp = CreateOrUpdateEmissiveStandardMaterial(MaterialsFolder + "/Mat_LightLamp.mat", standardShader, Hex("#FFF5D4"), 0.65f, 0.0f, Hex("#FFE49C") * 1.35f),
                 signOneWay = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Sign_OneWay.mat", standardShader, Color.white, 0.25f, 0.05f, oneWayTex),
-                signYield = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Sign_Yield.mat", standardShader, Color.white, 0.25f, 0.05f, yieldTex)
+                signYield = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Sign_Yield.mat", standardShader, Color.white, 0.25f, 0.05f, yieldTex),
+                shopAwnings = new[]
+                {
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Awning_Crimson.mat", standardShader, Hex("#B83B3B"), 0.20f, 0.0f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Awning_Teal.mat", standardShader, Hex("#287D7B"), 0.20f, 0.0f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Awning_Ochre.mat", standardShader, Hex("#C98A2C"), 0.20f, 0.0f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Awning_Cobalt.mat", standardShader, Hex("#325A8A"), 0.20f, 0.0f)
+                },
+                shopGlass = CreateOrUpdateEmissiveStandardMaterial(MaterialsFolder + "/Mat_Shop_Glass.mat", standardShader, Hex("#D6B984"), 0.80f, 0.10f, Hex("#7A5E2B") * 0.55f),
+                parkingAsphalt = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Parking_Asphalt.mat", standardShader, Hex("#1D2126"), 0.14f, 0.0f),
+                parkTurf = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Park_Turf.mat", standardShader, Hex("#4A8C4E"), 0.06f, 0.0f),
+                courtSurface = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Court_Surface.mat", standardShader, Hex("#B35C3E"), 0.18f, 0.0f),
+                waterSurface = CreateOrUpdateEmissiveStandardMaterial(MaterialsFolder + "/Mat_Water_Surface.mat", standardShader, Hex("#3B8EA5"), 0.90f, 0.15f, Hex("#1B4E63") * 0.45f),
+                parkedCarColors = new[]
+                {
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_ParkedCar_Silver.mat", standardShader, Hex("#C4CCD4"), 0.65f, 0.28f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_ParkedCar_Navy.mat", standardShader, Hex("#2E4A70"), 0.62f, 0.22f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_ParkedCar_Red.mat", standardShader, Hex("#B03636"), 0.62f, 0.20f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_ParkedCar_White.mat", standardShader, Hex("#E8ECF0"), 0.58f, 0.12f),
+                    CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_ParkedCar_Teal.mat", standardShader, Hex("#387878"), 0.62f, 0.20f)
+                },
+                pedestrianSkin = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Pedestrian_Skin.mat", standardShader, Hex("#E0B490"), 0.15f, 0.0f),
+                pedestrianPants = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Pedestrian_Pants.mat", standardShader, Hex("#2E3642"), 0.12f, 0.0f),
+                pedestrianShirt = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Pedestrian_Shirt.mat", standardShader, Color.white, 0.18f, 0.0f),
+                pedestrianFaceHappy = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_PedFace_Happy.mat", standardShader, Color.white, 0.15f, 0.0f, pedFaceHappyTex),
+                pedestrianFaceNeutral = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_PedFace_Neutral.mat", standardShader, Color.white, 0.15f, 0.0f, pedFaceNeutralTex),
+                pedestrianFaceAngry = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_PedFace_Angry.mat", standardShader, Color.white, 0.15f, 0.0f, pedFaceAngryTex)
             };
 
             bundle.compactCarPrefab = BuildVehiclePrefab(PrefabsFolder + "/CompactCar.prefab", VehicleArchetype.CompactCar, 3.8f, 1.75f, 1.45f, bundle);
@@ -127,6 +173,8 @@ namespace SmartCityTraffic.Editor
             bundle.treePrefab = BuildTreePrefab(PrefabsFolder + "/Tree.prefab", bundle);
             bundle.streetBenchPrefab = BuildBenchPrefab(PrefabsFolder + "/StreetBench.prefab", bundle);
             bundle.planterPrefab = BuildPlanterPrefab(PrefabsFolder + "/Planter.prefab", bundle);
+            bundle.pedestrianPrefab = BuildPedestrianPrefab(PrefabsFolder + "/Pedestrian.prefab", bundle);
+            bundle.pedestrianSignalPostPrefab = BuildPedestrianSignalPostPrefab(PrefabsFolder + "/PedestrianSignalPost.prefab", bundle);
 
             AssetDatabase.SaveAssets();
             return bundle;
@@ -715,6 +763,236 @@ namespace SmartCityTraffic.Editor
                     new Vector3(0f, 0.26f, 0f), new Vector3(1.1f, 0.52f, 1.1f), bundle.curb);
                 CreateVisualPrimitive("Shrub", PrimitiveType.Sphere, root.transform,
                     new Vector3(0f, 0.76f, 0f), new Vector3(0.95f, 0.72f, 0.95f), bundle.foliage);
+
+                return PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
+
+        private static Texture2D CreateOrUpdatePedestrianFaceTexture(string assetPath, int moodIndex)
+        {
+            const int size = 128;
+            Texture2D tex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+            if (tex == null)
+            {
+                tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+                tex.wrapMode = TextureWrapMode.Clamp;
+                tex.filterMode = FilterMode.Bilinear;
+                AssetDatabase.CreateAsset(tex, assetPath);
+            }
+            else if (tex.width != size || tex.height != size)
+            {
+                tex.Reinitialize(size, size);
+            }
+
+            Color skin = Hex("#E0B490");
+            Color angryForehead = Hex("#D68F76");
+            Color eyeCol = Hex("#1F242C");
+            Color cheekCol = Hex("#E88B84");
+            Color mouthCol = Hex("#2A1D1B");
+
+            Color[] pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    Color c = skin;
+                    if (moodIndex == 2 && y > 84)
+                    {
+                        float t = Mathf.Clamp01((y - 84f) / 40f) * 0.45f;
+                        c = Color.Lerp(skin, angryForehead, t);
+                    }
+                    pixels[y * size + x] = c;
+                }
+            }
+
+            // Crisp dark eyes
+            void FillCircle(float cx, float cy, float r, Color col, float alpha = 1f)
+            {
+                int minX = Mathf.Max(0, Mathf.FloorToInt(cx - r - 1));
+                int maxX = Mathf.Min(size - 1, Mathf.CeilToInt(cx + r + 1));
+                int minY = Mathf.Max(0, Mathf.FloorToInt(cy - r - 1));
+                int maxY = Mathf.Min(size - 1, Mathf.CeilToInt(cy + r + 1));
+                for (int y = minY; y <= maxY; y++)
+                {
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        float d = Mathf.Sqrt((x - cx) * (x - cx) + (y - cy) * (y - cy));
+                        if (d <= r)
+                        {
+                            float a = Mathf.Clamp01((r - d) * 1.4f) * alpha;
+                            pixels[y * size + x] = Color.Lerp(pixels[y * size + x], col, a);
+                        }
+                    }
+                }
+            }
+
+            void DrawSegment(float x0, float y0, float x1, float y1, float halfThick, Color col)
+            {
+                int minX = Mathf.Max(0, Mathf.FloorToInt(Mathf.Min(x0, x1) - halfThick - 2));
+                int maxX = Mathf.Min(size - 1, Mathf.CeilToInt(Mathf.Max(x0, x1) + halfThick + 2));
+                int minY = Mathf.Max(0, Mathf.FloorToInt(Mathf.Min(y0, y1) - halfThick - 2));
+                int maxY = Mathf.Min(size - 1, Mathf.CeilToInt(Mathf.Max(y0, y1) + halfThick + 2));
+                float dx = x1 - x0;
+                float dy = y1 - y0;
+                float lenSq = Mathf.Max(1e-4f, dx * dx + dy * dy);
+                for (int y = minY; y <= maxY; y++)
+                {
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        float t = Mathf.Clamp01(((x - x0) * dx + (y - y0) * dy) / lenSq);
+                        float px = x0 + t * dx;
+                        float py = y0 + t * dy;
+                        float d = Mathf.Sqrt((x - px) * (x - px) + (y - py) * (y - py));
+                        if (d <= halfThick)
+                        {
+                            float a = Mathf.Clamp01((halfThick - d) * 1.3f);
+                            pixels[y * size + x] = Color.Lerp(pixels[y * size + x], col, a);
+                        }
+                    }
+                }
+            }
+
+            FillCircle(42f, 76f, 7.5f, eyeCol);
+            FillCircle(86f, 76f, 7.5f, eyeCol);
+            // Tiny specular eye highlights
+            FillCircle(44.5f, 79f, 2.2f, Color.white, 0.85f);
+            FillCircle(88.5f, 79f, 2.2f, Color.white, 0.85f);
+
+            if (moodIndex == 0)
+            {
+                // Happy / Smile: rosy cheeks, gentle raised brows, cheerful curved smile
+                FillCircle(28f, 56f, 10f, cheekCol, 0.42f);
+                FillCircle(100f, 56f, 10f, cheekCol, 0.42f);
+                DrawSegment(30f, 94f, 42f, 98f, 3.0f, eyeCol);
+                DrawSegment(42f, 98f, 54f, 95f, 3.0f, eyeCol);
+                DrawSegment(74f, 95f, 86f, 98f, 3.0f, eyeCol);
+                DrawSegment(86f, 98f, 98f, 94f, 3.0f, eyeCol);
+
+                // Smile arc
+                for (int i = 0; i < 14; i++)
+                {
+                    float a0 = Mathf.Lerp(Mathf.PI * 1.15f, Mathf.PI * 1.85f, i / 14f);
+                    float a1 = Mathf.Lerp(Mathf.PI * 1.15f, Mathf.PI * 1.85f, (i + 1) / 14f);
+                    DrawSegment(
+                        64f + Mathf.Cos(a0) * 24f, 52f + Mathf.Sin(a0) * 18f,
+                        64f + Mathf.Cos(a1) * 24f, 52f + Mathf.Sin(a1) * 18f,
+                        3.6f, mouthCol);
+                }
+            }
+            else if (moodIndex == 1)
+            {
+                // Neutral: flat brows + calm horizontal mouth
+                DrawSegment(31f, 94f, 53f, 94f, 3.0f, eyeCol);
+                DrawSegment(75f, 94f, 97f, 94f, 3.0f, eyeCol);
+                DrawSegment(46f, 42f, 82f, 42f, 3.4f, mouthCol);
+            }
+            else
+            {
+                // Bit Angry: furrowed inward-angled brows + downturned frown
+                DrawSegment(28f, 98f, 55f, 86f, 3.8f, eyeCol);
+                DrawSegment(100f, 98f, 73f, 86f, 3.8f, eyeCol);
+
+                for (int i = 0; i < 12; i++)
+                {
+                    float a0 = Mathf.Lerp(Mathf.PI * 0.18f, Mathf.PI * 0.82f, i / 12f);
+                    float a1 = Mathf.Lerp(Mathf.PI * 0.18f, Mathf.PI * 0.82f, (i + 1) / 12f);
+                    DrawSegment(
+                        64f + Mathf.Cos(a0) * 22f, 30f + Mathf.Sin(a0) * 16f,
+                        64f + Mathf.Cos(a1) * 22f, 30f + Mathf.Sin(a1) * 16f,
+                        3.8f, mouthCol);
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply(false, false);
+            EditorUtility.SetDirty(tex);
+            return tex;
+        }
+
+        private static GameObject BuildPedestrianPrefab(string prefabPath, SmartCityAssetBundle bundle)
+        {
+            GameObject root = new GameObject("Pedestrian");
+            try
+            {
+                // Simplistic stylized low-poly figure (~1.72 m tall, zero colliders / Rigidbodies)
+                CreateVisualPrimitive("Head", PrimitiveType.Cube, root.transform,
+                    new Vector3(0f, 1.54f, 0f), new Vector3(0.26f, 0.27f, 0.24f), bundle.pedestrianSkin);
+
+                GameObject facePlate = CreateVisualPrimitive("FacePlate", PrimitiveType.Quad, root.transform,
+                    new Vector3(0f, 1.54f, 0.124f), new Vector3(0.24f, 0.25f, 1f), bundle.pedestrianFaceNeutral, false);
+                facePlate.transform.localRotation = Quaternion.Euler(0f, 180f, 0f);
+                Renderer faceRenderer = facePlate.GetComponent<Renderer>();
+
+                Renderer torso = CreateVisualPrimitive("Torso", PrimitiveType.Cube, root.transform,
+                    new Vector3(0f, 1.08f, 0f), new Vector3(0.40f, 0.56f, 0.24f), bundle.pedestrianShirt).GetComponent<Renderer>();
+
+                GameObject leftArmPivot = new GameObject("LeftArmPivot");
+                leftArmPivot.transform.SetParent(root.transform, false);
+                leftArmPivot.transform.localPosition = new Vector3(-0.26f, 1.32f, 0f);
+                CreateVisualPrimitive("LeftArm", PrimitiveType.Cube, leftArmPivot.transform,
+                    new Vector3(0f, -0.22f, 0f), new Vector3(0.11f, 0.48f, 0.11f), bundle.pedestrianSkin);
+
+                GameObject rightArmPivot = new GameObject("RightArmPivot");
+                rightArmPivot.transform.SetParent(root.transform, false);
+                rightArmPivot.transform.localPosition = new Vector3(0.26f, 1.32f, 0f);
+                CreateVisualPrimitive("RightArm", PrimitiveType.Cube, rightArmPivot.transform,
+                    new Vector3(0f, -0.22f, 0f), new Vector3(0.11f, 0.48f, 0.11f), bundle.pedestrianSkin);
+
+                GameObject leftLegPivot = new GameObject("LeftLegPivot");
+                leftLegPivot.transform.SetParent(root.transform, false);
+                leftLegPivot.transform.localPosition = new Vector3(-0.11f, 0.78f, 0f);
+                CreateVisualPrimitive("LeftLeg", PrimitiveType.Cube, leftLegPivot.transform,
+                    new Vector3(0f, -0.38f, 0f), new Vector3(0.14f, 0.76f, 0.15f), bundle.pedestrianPants);
+
+                GameObject rightLegPivot = new GameObject("RightLegPivot");
+                rightLegPivot.transform.SetParent(root.transform, false);
+                rightLegPivot.transform.localPosition = new Vector3(0.11f, 0.78f, 0f);
+                CreateVisualPrimitive("RightLeg", PrimitiveType.Cube, rightLegPivot.transform,
+                    new Vector3(0f, -0.38f, 0f), new Vector3(0.14f, 0.76f, 0.15f), bundle.pedestrianPants);
+
+                PedestrianAgent agent = root.AddComponent<PedestrianAgent>();
+                agent.torsoRenderer = torso;
+                agent.faceRenderer = faceRenderer;
+                agent.faceHappyMaterial = bundle.pedestrianFaceHappy;
+                agent.faceNeutralMaterial = bundle.pedestrianFaceNeutral;
+                agent.faceAngryMaterial = bundle.pedestrianFaceAngry;
+                agent.leftLegPivot = leftLegPivot.transform;
+                agent.rightLegPivot = rightLegPivot.transform;
+                agent.leftArmPivot = leftArmPivot.transform;
+                agent.rightArmPivot = rightArmPivot.transform;
+
+                return PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        private static GameObject BuildPedestrianSignalPostPrefab(string prefabPath, SmartCityAssetBundle bundle)
+        {
+            GameObject root = new GameObject("PedestrianSignalPost");
+            try
+            {
+                CreateVisualPrimitive("PostBase", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 0.12f, 0f), new Vector3(0.24f, 0.12f, 0.24f), bundle.signalPole);
+                CreateVisualPrimitive("PostPole", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 1.25f, 0f), new Vector3(0.11f, 1.25f, 0.11f), bundle.signalPole);
+                CreateVisualPrimitive("Housing", PrimitiveType.Cube, root.transform,
+                    new Vector3(0f, 2.20f, 0f), new Vector3(0.32f, 0.64f, 0.22f), bundle.signalPole);
+
+                // Glowing dual-aspect lenses (+Z faces across the crosswalk) + top overview beacon
+                CreateVisualPrimitive("DontWalkLens", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0f, 2.34f, 0.11f), new Vector3(0.19f, 0.19f, 0.14f), bundle.signalLens, false);
+                CreateVisualPrimitive("WalkLens", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0f, 2.06f, 0.11f), new Vector3(0.19f, 0.19f, 0.14f), bundle.signalLens, false);
+                CreateVisualPrimitive("TopBeacon", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0f, 2.66f, 0f), new Vector3(0.34f, 0.34f, 0.34f), bundle.signalLens, false);
 
                 return PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
             }

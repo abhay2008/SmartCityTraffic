@@ -52,11 +52,38 @@ namespace SmartCityTraffic.TrafficAI
         [SerializeField] private float localSimTime;
         [SerializeField] private int routeLaneIndex;
 
+        private enum ParkingState
+        {
+            None,
+            EnteringDriveway,
+            DrivingToAisle,
+            DrivingToStall,
+            Parked,
+            ReversingToAisle,
+            ExitingDriveway,
+            MergingToRoad,
+            Recovering
+        }
+
         private RoutePlan _route;
         private SimulationMetricsManager _metricsManager;
         private VehicleVisuals _visuals;
         private bool _isInitialized;
         private bool _isCompleted;
+        private ParkingState _parkingState = ParkingState.None;
+        private ParkingLotZone _activeParkingLot;
+        private int _reservedStallIndex = -1;
+        private ParkingStallSlot _reservedStall;
+        private int _parkingCurveIndex;
+        private float _parkingDwellTimer;
+        private bool _hasParkedThisTrip;
+        private string _lastCheckedLotId;
+        private float _parkingStuckTimer;
+        private float _recoverTimer;
+        private Vector3 _recoverTarget;
+        private ParkingState _recoverResumeState;
+        private bool _recoverReverse;
+        private int _recoverAttempts;
         private readonly List<string> _visitedJunctionIds = new List<string>(16);
         private readonly List<string> _visitedCorridorIds = new List<string>(16);
 
@@ -142,7 +169,8 @@ namespace SmartCityTraffic.TrafficAI
             RoutePlan routePlan,
             SimulationMetricsManager metricsManager,
             float initialSpeed = -1f,
-            int paintIndex = -1)
+            int paintIndex = -1,
+            float initialDistance = -1f)
         {
             vehicleId = id;
             ConfigureArchetype(vehicleArchetype);
@@ -177,10 +205,23 @@ namespace SmartCityTraffic.TrafficAI
                 return;
             }
 
+            _parkingState = ParkingState.None;
+            _activeParkingLot = null;
+            _reservedStallIndex = -1;
+            _parkingCurveIndex = 0;
+            _parkingDwellTimer = 0f;
+            _hasParkedThisTrip = false;
+            _lastCheckedLotId = null;
+            _parkingStuckTimer = 0f;
+            _recoverTimer = 0f;
+            _recoverAttempts = 0;
+
             routeLaneIndex = 0;
             currentConnector = null;
             currentLane = _route.lanes[0];
-            distanceAlongLane = Mathf.Min(currentLane.TotalLength * 0.25f, length * 0.5f + 0.6f);
+            distanceAlongLane = initialDistance >= 0f
+                ? Mathf.Clamp(initialDistance, 0f, Mathf.Max(0f, currentLane.TotalLength - 0.5f))
+                : Mathf.Min(currentLane.TotalLength * 0.25f, length * 0.5f + 0.6f);
             distanceAlongConnector = 0f;
 
             float startLimit = currentLane.speedLimit > 0.1f ? currentLane.speedLimit : 13.9f;
@@ -253,6 +294,22 @@ namespace SmartCityTraffic.TrafficAI
         {
             localSimTime += dt;
 
+            if (_parkingState != ParkingState.None)
+            {
+                StepParkingBehavior(dt);
+                return;
+            }
+
+            if (currentLane != null && currentConnector == null && !_hasParkedThisTrip && archetype != VehicleArchetype.VanBus)
+            {
+                TryInitiateParking();
+                if (_parkingState != ParkingState.None)
+                {
+                    StepParkingBehavior(dt);
+                    return;
+                }
+            }
+
             JunctionConnector upcomingConnector = GetUpcomingConnector();
             float targetDesiredSpeed = ComputeDesiredSpeed(upcomingConnector);
             desiredSpeed = targetDesiredSpeed;
@@ -275,15 +332,34 @@ namespace SmartCityTraffic.TrafficAI
                 interactionTerm = ratio * ratio;
             }
 
-            acceleration = Mathf.Clamp(IdmMaxAccel * (freeTerm - interactionTerm), IdmMaxDecel, IdmMaxAccel);
+            // Pure kinematic emergency braking when a vehicle or pedestrian is immediately ahead
+            float minDecel = (!float.IsPositiveInfinity(minGap) && minGap < 2.2f) ? -18.0f : IdmMaxDecel;
+            acceleration = Mathf.Clamp(IdmMaxAccel * (freeTerm - interactionTerm), minDecel, IdmMaxAccel);
             speed = Mathf.Clamp(speed + acceleration * dt, 0f, targetDesiredSpeed);
+
+            float moveDist = speed * dt;
+            if (!float.IsPositiveInfinity(minGap))
+            {
+                const float hardBumperBuffer = 0.35f;
+                if (minGap <= hardBumperBuffer)
+                {
+                    // Hard kinematic bumper stop: never step into a vehicle or pedestrian directly ahead
+                    speed = Mathf.Min(speed, Mathf.Max(0f, leaderSpeed));
+                    moveDist = 0f;
+                }
+                else if (moveDist > minGap - hardBumperBuffer)
+                {
+                    moveDist = Mathf.Max(0f, minGap - hardBumperBuffer);
+                    speed = Mathf.Min(speed, moveDist / Mathf.Max(1e-4f, dt));
+                }
+            }
 
             if (speed <= 1.5f)
             {
                 waitSeconds += dt;
             }
 
-            AdvanceAlongRoute(speed * dt);
+            AdvanceAlongRoute(moveDist);
 
             if (!_isCompleted)
             {
@@ -351,6 +427,334 @@ namespace SmartCityTraffic.TrafficAI
             {
                 EvaluateConnectorObstacles(ref minGap, ref leaderSpeed);
             }
+
+            // Pure kinematic 2D forward-corridor separation check (no Rigidbodies)
+            EvaluateSpatialProximityObstacles(ref minGap, ref leaderSpeed);
+
+            // Yield to pedestrians actively crossing in crosswalks ahead
+            EvaluatePedestrianObstacles(ref minGap, ref leaderSpeed);
+        }
+
+        private void EvaluatePedestrianObstacles(ref float minGap, ref float leaderSpeed)
+        {
+            Vector3 myPos = transform.position;
+            Vector3 myFwd = transform.forward;
+            myFwd.y = 0f;
+            if (myFwd.sqrMagnitude < 1e-6f)
+            {
+                return;
+            }
+            myFwd.Normalize();
+            Vector3 myRight = new Vector3(myFwd.z, 0f, -myFwd.x);
+
+            // 1. Direct zero-hit protection for EVERY pedestrian ahead (straight OR multi-point curved future path)
+            IReadOnlyList<PedestrianAgent> peds = PedestrianAgent.ActivePedestrians;
+            if (peds != null && peds.Count > 0)
+            {
+                const float maxCheckDistSq = 484.0f; // 22 m lookahead
+                float crossingHalfWidthPad = 0.5f * width + 1.35f;
+                float strictBodyHalfWidthPad = 0.5f * width + 0.55f;
+
+                SampleFuturePathPoint(4.5f, out Vector3 p1Pos, out Vector3 p1Fwd);
+                SampleFuturePathPoint(9.5f, out Vector3 p2Pos, out Vector3 p2Fwd);
+                SampleFuturePathPoint(14.5f, out Vector3 p3Pos, out Vector3 p3Fwd);
+                Vector3 p1Right = new Vector3(p1Fwd.z, 0f, -p1Fwd.x);
+                Vector3 p2Right = new Vector3(p2Fwd.z, 0f, -p2Fwd.x);
+                Vector3 p3Right = new Vector3(p3Fwd.z, 0f, -p3Fwd.x);
+
+                for (int i = 0; i < peds.Count; i++)
+                {
+                    PedestrianAgent ped = peds[i];
+                    if (ped == null)
+                    {
+                        continue;
+                    }
+
+                    Vector3 pedPos = ped.transform.position;
+                    Vector3 delta = pedPos - myPos;
+                    delta.y = 0f;
+                    float distSq = delta.sqrMagnitude;
+                    if (distSq > maxCheckDistSq)
+                    {
+                        continue;
+                    }
+
+                    float fwdProj = Vector3.Dot(delta, myFwd);
+                    float latProj = Mathf.Abs(Vector3.Dot(delta, myRight));
+                    float activePad = ped.IsCrossing ? crossingHalfWidthPad : strictBodyHalfWidthPad;
+                    float pedMargin = ped.IsCrossing ? 1.40f : 1.15f;
+
+                    bool inDirectPath = fwdProj > -0.25f && latProj <= activePad;
+                    float bestGap = inDirectPath
+                        ? (fwdProj - 0.5f * length - pedMargin)
+                        : float.PositiveInfinity;
+
+                    if (!inDirectPath)
+                    {
+                        if (TryCheckProbe(pedPos, p1Pos, p1Fwd, p1Right, 4.5f, activePad, pedMargin, out float g1))
+                            bestGap = Mathf.Min(bestGap, g1);
+                        if (TryCheckProbe(pedPos, p2Pos, p2Fwd, p2Right, 9.5f, activePad, pedMargin, out float g2))
+                            bestGap = Mathf.Min(bestGap, g2);
+                        if (TryCheckProbe(pedPos, p3Pos, p3Fwd, p3Right, 14.5f, activePad, pedMargin, out float g3))
+                            bestGap = Mathf.Min(bestGap, g3);
+                    }
+
+                    if (!float.IsPositiveInfinity(bestGap))
+                    {
+                        ConsiderObstacle(Mathf.Max(0.01f, bestGap), 0f, ref minGap, ref leaderSpeed);
+                    }
+                }
+            }
+
+            // 2. Yield cleanly before any crosswalk that currently has pedestrian priority / active walkers
+            IReadOnlyList<PedestrianCrosswalk> crosswalks = PedestrianCrosswalk.ActiveCrosswalks;
+            if (crosswalks != null && crosswalks.Count > 0)
+            {
+                const float maxCwDistSq = 256.0f; // 16 m lookahead
+                for (int i = 0; i < crosswalks.Count; i++)
+                {
+                    PedestrianCrosswalk cw = crosswalks[i];
+                    if (cw == null || !cw.IsVehicleYieldRequired)
+                    {
+                        continue;
+                    }
+
+                    Vector3 rel = cw.center - myPos;
+                    rel.y = 0f;
+                    if (rel.sqrMagnitude > maxCwDistSq)
+                    {
+                        continue;
+                    }
+
+                    Vector3 cwDir = cw.curbPointB - cw.curbPointA;
+                    cwDir.y = 0f;
+                    float cwLen = cwDir.magnitude;
+                    if (cwLen < 0.5f)
+                    {
+                        continue;
+                    }
+                    cwDir /= cwLen;
+
+                    // Vehicle must be crossing roughly perpendicular to the crosswalk (not driving parallel beside it)
+                    if (Mathf.Abs(Vector3.Dot(myFwd, cwDir)) > 0.78f)
+                    {
+                        continue;
+                    }
+
+                    float fwdProj = Vector3.Dot(rel, myFwd);
+                    float stopDist = fwdProj - 0.5f * length - cw.crosswalkWidth * 0.5f - 0.85f;
+                    if (stopDist < -0.35f)
+                    {
+                        // Already inside or past the crosswalk; finish clearing instead of stopping on top of it
+                        continue;
+                    }
+
+                    Vector3 noseAtCw = myPos + myFwd * fwdProj - cw.center;
+                    noseAtCw.y = 0f;
+                    if (Mathf.Abs(Vector3.Dot(noseAtCw, cwDir)) <= cwLen * 0.5f + 0.6f)
+                    {
+                        ConsiderObstacle(Mathf.Max(0.02f, stopDist), 0f, ref minGap, ref leaderSpeed);
+                    }
+                }
+            }
+        }
+
+        private bool TryCheckProbe(
+            Vector3 pedPos,
+            Vector3 probePos,
+            Vector3 probeFwd,
+            Vector3 probeRight,
+            float probeArcDist,
+            float activePad,
+            float pedMargin,
+            out float gap)
+        {
+            Vector3 pDelta = pedPos - probePos;
+            pDelta.y = 0f;
+            float pFwd = Vector3.Dot(pDelta, probeFwd);
+            float pLat = Mathf.Abs(Vector3.Dot(pDelta, probeRight));
+            if (pFwd >= -2.6f && pFwd <= 3.2f && pLat <= activePad)
+            {
+                gap = probeArcDist + pFwd - 0.5f * length - pedMargin;
+                return true;
+            }
+            gap = float.PositiveInfinity;
+            return false;
+        }
+
+        private void SampleFuturePathPoint(float lookaheadMeters, out Vector3 samplePos, out Vector3 sampleFwd)
+        {
+            samplePos = transform.position + transform.forward * lookaheadMeters;
+            sampleFwd = transform.forward;
+            sampleFwd.y = 0f;
+            sampleFwd = sampleFwd.sqrMagnitude > 1e-5f ? sampleFwd.normalized : Vector3.forward;
+
+            if (currentLane != null)
+            {
+                float remLane = Mathf.Max(0f, currentLane.TotalLength - distanceAlongLane);
+                JunctionConnector nextConn = GetUpcomingConnector();
+                if (lookaheadMeters <= remLane || nextConn == null)
+                {
+                    currentLane.SampleAtDistance(Mathf.Min(currentLane.TotalLength, distanceAlongLane + lookaheadMeters), out samplePos, out sampleFwd);
+                }
+                else
+                {
+                    float remAfterLane = lookaheadMeters - remLane;
+                    if (remAfterLane <= nextConn.TotalLength || nextConn.outgoingLane == null)
+                    {
+                        nextConn.SampleAtDistance(Mathf.Min(nextConn.TotalLength, remAfterLane), out samplePos, out sampleFwd);
+                    }
+                    else
+                    {
+                        float remAfterConn = remAfterLane - nextConn.TotalLength;
+                        nextConn.outgoingLane.SampleAtDistance(Mathf.Min(nextConn.outgoingLane.TotalLength, remAfterConn), out samplePos, out sampleFwd);
+                    }
+                }
+            }
+            else if (currentConnector != null)
+            {
+                float remConn = Mathf.Max(0f, currentConnector.TotalLength - distanceAlongConnector);
+                if (lookaheadMeters <= remConn || currentConnector.outgoingLane == null)
+                {
+                    currentConnector.SampleAtDistance(Mathf.Min(currentConnector.TotalLength, distanceAlongConnector + lookaheadMeters), out samplePos, out sampleFwd);
+                }
+                else
+                {
+                    currentConnector.outgoingLane.SampleAtDistance(Mathf.Min(currentConnector.outgoingLane.TotalLength, lookaheadMeters - remConn), out samplePos, out sampleFwd);
+                }
+            }
+
+            sampleFwd.y = 0f;
+            if (sampleFwd.sqrMagnitude > 1e-5f)
+            {
+                sampleFwd.Normalize();
+            }
+        }
+
+        private void EvaluateSpatialProximityObstacles(ref float minGap, ref float leaderSpeed)
+        {
+            const float maxCheckDistSq = 64.0f; // 8 m tight close-range anti-overlap check
+            Vector3 myPos = transform.position;
+            Vector3 myFwd = transform.forward;
+            myFwd.y = 0f;
+            if (myFwd.sqrMagnitude < 1e-6f)
+            {
+                return;
+            }
+            myFwd.Normalize();
+            Vector3 myRight = new Vector3(myFwd.z, 0f, -myFwd.x);
+
+            for (int i = 0; i < AllActiveAgents.Count; i++)
+            {
+                VehicleAgent other = AllActiveAgents[i];
+                if (other == null || other == this || other._isCompleted || !other._isInitialized)
+                {
+                    continue;
+                }
+
+                if (_parkingState == ParkingState.None && other._parkingState == ParkingState.Parked)
+                {
+                    continue;
+                }
+
+                Vector3 delta = other.transform.position - myPos;
+                delta.y = 0f;
+                float distSq = delta.sqrMagnitude;
+                if (distSq > maxCheckDistSq)
+                {
+                    continue;
+                }
+
+                float forwardProj = Vector3.Dot(delta, myFwd);
+                float lateralProj = Mathf.Abs(Vector3.Dot(delta, myRight));
+
+                Vector3 otherFwd = other.transform.forward;
+                otherFwd.y = 0f;
+                if (otherFwd.sqrMagnitude > 1e-6f)
+                {
+                    otherFwd.Normalize();
+                }
+                else
+                {
+                    otherFwd = myFwd;
+                }
+
+                float headingDot = Vector3.Dot(myFwd, otherFwd);
+                float cosH = Mathf.Abs(headingDot);
+                float sinH = Mathf.Sqrt(Mathf.Max(0f, 1.0f - cosH * cosH));
+
+                float otherHalfLen = 0.5f * (other.length * cosH + other.width * sinH);
+                float otherHalfWid = 0.5f * (other.width * cosH + other.length * sinH);
+                float combinedHalfWidth = 0.5f * width + otherHalfWid;
+
+                // If two cars somehow arrived at nearly the exact same spot, let lower vehicleId pull ahead
+                if (Mathf.Abs(forwardProj) <= 0.15f)
+                {
+                    if (lateralProj < combinedHalfWidth && vehicleId > other.vehicleId)
+                    {
+                        ConsiderObstacle(0f, 0f, ref minGap, ref leaderSpeed);
+                    }
+                    continue;
+                }
+
+                if (forwardProj < 0f)
+                {
+                    continue;
+                }
+
+                // Ignore safely separated oncoming traffic in opposite lanes
+                if (headingDot < -0.50f && lateralProj > combinedHalfWidth - 0.18f)
+                {
+                    continue;
+                }
+
+                // Ignore parallel vehicles cruising cleanly in an adjacent lane
+                if (headingDot > 0.85f && currentLane != null && other.currentLane != null && currentLane != other.currentLane)
+                {
+                    if (lateralProj > combinedHalfWidth - 0.15f)
+                    {
+                        continue;
+                    }
+                }
+
+                if (lateralProj > combinedHalfWidth + 0.08f)
+                {
+                    continue;
+                }
+
+                float spatialGap = forwardProj - 0.5f * length - otherHalfLen;
+
+                // Symmetric crossing deadlock prevention
+                Vector3 otherRight = new Vector3(otherFwd.z, 0f, -otherFwd.x);
+                float otherFwdProj = Vector3.Dot(-delta, otherFwd);
+                float otherLatProj = Mathf.Abs(Vector3.Dot(-delta, otherRight));
+                float myHalfWidInOther = 0.5f * (width * cosH + length * sinH);
+                bool mutualAhead = otherFwdProj > 0.10f && otherLatProj < (0.5f * other.width + myHalfWidInOther + 0.08f);
+                if (mutualAhead && headingDot < 0.70f)
+                {
+                    bool directlyBlockingNose = lateralProj < (0.5f * width + 0.20f) && spatialGap < 0.8f;
+                    if (!directlyBlockingNose)
+                    {
+                        bool iAmInside = currentConnector != null && other.currentConnector == null;
+                        bool otherIsInside = other.currentConnector != null && currentConnector == null;
+                        if (iAmInside)
+                        {
+                            continue;
+                        }
+                        if (!otherIsInside)
+                        {
+                            if (otherFwdProj > forwardProj + 0.30f ||
+                                (Mathf.Abs(otherFwdProj - forwardProj) <= 0.30f && vehicleId < other.vehicleId))
+                            {
+                                continue;
+                            }
+                        }
+                    }
+                }
+
+                float projectedLeaderSpeed = Mathf.Max(0f, other.speed * Mathf.Max(0f, headingDot));
+                ConsiderObstacle(spatialGap, projectedLeaderSpeed, ref minGap, ref leaderSpeed);
+            }
         }
 
         private void EvaluateLaneObstacles(
@@ -369,7 +773,9 @@ namespace SmartCityTraffic.TrafficAI
                     continue;
                 }
 
-                if (other.DistanceAlongLane > distanceAlongLane)
+                bool isAhead = other.DistanceAlongLane > distanceAlongLane ||
+                               (Mathf.Abs(other.DistanceAlongLane - distanceAlongLane) <= 0.05f && other.VehicleId < vehicleId);
+                if (isAhead)
                 {
                     float gap = (other.DistanceAlongLane - 0.5f * other.Length) -
                                 (distanceAlongLane + 0.5f * length);
@@ -431,16 +837,34 @@ namespace SmartCityTraffic.TrafficAI
                         continue;
                     }
 
-                    // Circulating roundabout traffic has right-of-way over entering vehicles.
-                    if (isCirculatingRoundabout && otherConn.isRoundaboutEntry)
-                    {
-                        continue;
-                    }
-
                     IReadOnlyList<VehicleAgent> otherVehicles = GetVehiclesOnConnector(otherConn);
                     if (otherVehicles.Count == 0)
                     {
                         continue;
+                    }
+
+                    // Circulating roundabout traffic has right-of-way over entering vehicles,
+                    // unless an entering vehicle is already deeply committed (>45%) into the shared merge.
+                    if (isCirculatingRoundabout && otherConn.isRoundaboutEntry)
+                    {
+                        bool deeplyCommitted = false;
+                        if (otherConn.outgoingLane == upcomingConnector.outgoingLane)
+                        {
+                            for (int vIdx = 0; vIdx < otherVehicles.Count; vIdx++)
+                            {
+                                VehicleAgent other = otherVehicles[vIdx];
+                                if (other != null && other.distanceAlongConnector > otherConn.TotalLength * 0.45f)
+                                {
+                                    deeplyCommitted = true;
+                                    break;
+                                }
+                            }
+                        }
+
+                        if (!deeplyCommitted)
+                        {
+                            continue;
+                        }
                     }
 
                     if (otherConn.outgoingLane == upcomingConnector.outgoingLane ||
@@ -494,15 +918,26 @@ namespace SmartCityTraffic.TrafficAI
                 }
             }
 
-            // 6. Roundabout Yield-on-Entry
+            // 6. Roundabout Yield-on-Entry & Target-Arc Spillback Protection
             if (upcomingConnector.isRoundaboutEntry &&
                 upcomingConnector.intersectionNode != null &&
                 upcomingConnector.intersectionNode.roundaboutRing != null)
             {
                 RoundaboutRing ring = upcomingConnector.intersectionNode.roundaboutRing;
-                if (sStop >= -0.35f && sStop <= 26.0f)
+                if (sStop >= -0.35f && sStop <= 12.5f)
                 {
-                    bool canEnter = ring.EvaluateEntryGap(
+                    bool arcHasRoom = true;
+                    if (nextLane != null)
+                    {
+                        float arcEntryGap = GetLaneEntryGap(nextLane, out float rearSpeed);
+                        if (nextLane.GetOccupancy() >= 0.72f ||
+                            (arcEntryGap < length + 2.2f && rearSpeed <= 4.0f))
+                        {
+                            arcHasRoom = false;
+                        }
+                    }
+
+                    bool canEnter = arcHasRoom && ring.EvaluateEntryGap(
                         upcomingConnector.EndPoint,
                         float.NaN,
                         roundaboutWaitSeconds,
@@ -565,10 +1000,12 @@ namespace SmartCityTraffic.TrafficAI
                         }
 
                         float otherRemaining = otherConn.TotalLength - other.distanceAlongConnector;
-                        if (otherRemaining < myRemaining)
+                        bool otherAheadInMerge = otherRemaining < myRemaining - 0.05f ||
+                                                 (Mathf.Abs(otherRemaining - myRemaining) <= 0.05f && other.vehicleId < vehicleId);
+                        if (otherAheadInMerge)
                         {
                             float gap = (myRemaining - otherRemaining) - 0.5f * (length + other.length);
-                            ConsiderObstacle(Mathf.Max(0.05f, gap), other.speed, ref minGap, ref leaderSpeed);
+                            ConsiderObstacle(Mathf.Max(0.0f, gap), other.speed, ref minGap, ref leaderSpeed);
                         }
                     }
                 }
@@ -864,8 +1301,507 @@ namespace SmartCityTraffic.TrafficAI
             }
         }
 
+        private void TryInitiateParking()
+        {
+            if (!ParkingLotZone.TryFindAvailableLotOnLane(currentLane.laneId, distanceAlongLane, 4.5f, out ParkingLotZone lot))
+            {
+                return;
+            }
+
+            if (lot == null || lot.lotId == _lastCheckedLotId)
+            {
+                return;
+            }
+
+            _lastCheckedLotId = lot.lotId;
+
+            // ~40% of passing sedans/compact cars decide to pull in when a stall is open
+            int hash = (vehicleId * 37 + (lot.lotId != null ? lot.lotId.GetHashCode() : 0)) & 0x7FFFFFFF;
+            if (hash % 100 >= 40)
+            {
+                return;
+            }
+
+            if (!lot.IsDrivewayFreeFor(vehicleId))
+            {
+                return;
+            }
+
+            // Ensure no other non-parked vehicle is currently occupying the driveway entrance or road mouth
+            const float clearRadiusSq = 4.5f * 4.5f;
+            for (int i = 0; i < AllActiveAgents.Count; i++)
+            {
+                VehicleAgent other = AllActiveAgents[i];
+                if (other == null || other == this || other._isCompleted || !other._isInitialized || other._parkingState == ParkingState.Parked)
+                {
+                    continue;
+                }
+
+                Vector3 op = other.transform.position;
+                Vector3 dMouth = op - lot.drivewayEntrancePoint;
+                dMouth.y = 0f;
+                if (dMouth.sqrMagnitude < clearRadiusSq)
+                {
+                    return;
+                }
+
+                Vector3 dRoad = op - lot.roadConnectionPoint;
+                dRoad.y = 0f;
+                if (dRoad.sqrMagnitude < clearRadiusSq)
+                {
+                    return;
+                }
+            }
+
+            if (!lot.TryReserveStall(vehicleId, out int stallIdx, out ParkingStallSlot slot))
+            {
+                return;
+            }
+
+            if (!lot.TryAcquireDriveway(vehicleId))
+            {
+                lot.ReleaseStall(stallIdx, vehicleId);
+                return;
+            }
+
+            // Leave active road lane while retaining currentLane reference to rejoin cleanly on exit
+            currentLane.UnregisterVehicle(this);
+            _activeParkingLot = lot;
+            _reservedStallIndex = stallIdx;
+            _reservedStall = slot;
+            _parkingCurveIndex = 0;
+            _parkingDwellTimer = 6.0f + ((vehicleId * 17) % 9);
+            _parkingStuckTimer = 0f;
+            _recoverAttempts = 0;
+            _parkingState = ParkingState.EnteringDriveway;
+            waitSeconds = 0f;
+        }
+
+        private bool EvaluateParkingPathBlocked(Vector3 travelDir, out float speedScale)
+        {
+            speedScale = 1.0f;
+            Vector3 myPos = transform.position;
+            Vector3 travelRight = new Vector3(travelDir.z, 0f, -travelDir.x);
+
+            for (int i = 0; i < AllActiveAgents.Count; i++)
+            {
+                VehicleAgent other = AllActiveAgents[i];
+                if (other == null || other == this || other._isCompleted || !other._isInitialized || other._parkingState == ParkingState.Parked)
+                {
+                    continue;
+                }
+
+                Vector3 delta = other.transform.position - myPos;
+                delta.y = 0f;
+                if (delta.sqrMagnitude > 64.0f)
+                {
+                    continue;
+                }
+
+                float fwdProj = Vector3.Dot(delta, travelDir);
+                if (fwdProj <= -0.15f)
+                {
+                    continue;
+                }
+
+                float latProj = Mathf.Abs(Vector3.Dot(delta, travelRight));
+                Vector3 otherFwd = other.transform.forward;
+                otherFwd.y = 0f;
+                otherFwd = otherFwd.sqrMagnitude > 1e-6f ? otherFwd.normalized : travelDir;
+
+                float cosH = Mathf.Abs(Vector3.Dot(travelDir, otherFwd));
+                float sinH = Mathf.Sqrt(Mathf.Max(0f, 1.0f - cosH * cosH));
+                float otherHalfLen = 0.5f * (other.length * cosH + other.width * sinH);
+                float otherHalfWid = 0.5f * (other.width * cosH + other.length * sinH);
+
+                if (latProj >= 0.5f * width + otherHalfWid + 0.18f)
+                {
+                    continue;
+                }
+
+                float gap = fwdProj - 0.5f * length - otherHalfLen;
+
+                // Tie-breaker for nose-to-nose maneuvering cars when not directly nose-blocking
+                if (gap < 0.8f && gap > 0.15f && other._parkingState != ParkingState.None && latProj > 0.5f * width)
+                {
+                    if (vehicleId < other.vehicleId)
+                    {
+                        continue;
+                    }
+                }
+
+                if (gap <= 0.45f)
+                {
+                    speedScale = 0f;
+                    return true;
+                }
+
+                if (gap < 3.0f)
+                {
+                    float s = Mathf.Clamp01((gap - 0.45f) / 2.55f);
+                    if (s < speedScale)
+                    {
+                        speedScale = s;
+                    }
+                }
+            }
+
+            // Also yield to any pedestrian walking across the parking driveway or sidewalk ahead
+            IReadOnlyList<PedestrianAgent> peds = PedestrianAgent.ActivePedestrians;
+            if (peds != null)
+            {
+                float pedHalfW = 0.5f * width + 0.70f;
+                for (int i = 0; i < peds.Count; i++)
+                {
+                    PedestrianAgent ped = peds[i];
+                    if (ped == null)
+                    {
+                        continue;
+                    }
+
+                    Vector3 delta = ped.transform.position - myPos;
+                    delta.y = 0f;
+                    if (delta.sqrMagnitude > 49.0f)
+                    {
+                        continue;
+                    }
+
+                    float fwdProj = Vector3.Dot(delta, travelDir);
+                    if (fwdProj <= -0.20f)
+                    {
+                        continue;
+                    }
+
+                    float latProj = Mathf.Abs(Vector3.Dot(delta, travelRight));
+                    if (latProj > pedHalfW)
+                    {
+                        continue;
+                    }
+
+                    float pedGap = fwdProj - 0.5f * length - 0.85f;
+                    if (pedGap <= 0.45f)
+                    {
+                        speedScale = 0f;
+                        return true;
+                    }
+
+                    if (pedGap < 3.2f)
+                    {
+                        float s = Mathf.Clamp01((pedGap - 0.45f) / 2.75f);
+                        if (s < speedScale)
+                        {
+                            speedScale = s;
+                        }
+                    }
+                }
+            }
+
+            return false;
+        }
+
+        private bool MoveKinematicToward(Vector3 target, float moveSpeed, float dt, bool reverse, out bool blocked)
+        {
+            blocked = false;
+            Vector3 pos = transform.position;
+            Vector3 delta = target - pos;
+            delta.y = 0f;
+            float dist = delta.magnitude;
+
+            if (dist > 1e-4f)
+            {
+                Vector3 travelDir = delta / dist;
+                if (EvaluateParkingPathBlocked(travelDir, out float speedScale))
+                {
+                    blocked = true;
+                    speed = 0f;
+                    acceleration = -3.0f;
+                    return false;
+                }
+
+                float effectiveSpeed = moveSpeed * speedScale;
+                float step = Mathf.Min(dist, effectiveSpeed * dt);
+                Vector3 nextPos = pos + travelDir * step;
+                nextPos.y = Mathf.MoveTowards(pos.y, target.y, 1.5f * dt);
+                transform.position = nextPos;
+
+                if (dist > 0.06f && effectiveSpeed > 0.05f)
+                {
+                    Vector3 faceDir = reverse ? -travelDir : travelDir;
+                    Quaternion targetRot = Quaternion.LookRotation(faceDir, Vector3.up);
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation, targetRot, 240f * dt);
+                }
+
+                speed = effectiveSpeed;
+                acceleration = speedScale < 0.95f ? -1.5f : 0f;
+                return dist <= 0.18f;
+            }
+
+            pos.y = Mathf.MoveTowards(pos.y, target.y, 1.5f * dt);
+            transform.position = pos;
+            speed = 0f;
+            acceleration = 0f;
+            return true;
+        }
+
+        private void StepParkingBehavior(float dt)
+        {
+            if (_activeParkingLot == null)
+            {
+                _parkingState = ParkingState.None;
+                return;
+            }
+
+            bool leftSignal = false;
+            bool rightSignal = false;
+            bool blocked = false;
+            bool checkStuck = false;
+
+            switch (_parkingState)
+            {
+                case ParkingState.EnteringDriveway:
+                    leftSignal = true;
+                    checkStuck = true;
+                    if (_activeParkingLot.entryCurvePoints != null && _activeParkingLot.entryCurvePoints.Count > 0)
+                    {
+                        Vector3 wp = _activeParkingLot.entryCurvePoints[_parkingCurveIndex];
+                        if (MoveKinematicToward(wp, 4.6f, dt, false, out blocked))
+                        {
+                            _parkingCurveIndex++;
+                            if (_parkingCurveIndex >= _activeParkingLot.entryCurvePoints.Count)
+                            {
+                                _parkingCurveIndex = 0;
+                                _activeParkingLot.ReleaseDriveway(vehicleId);
+                                _parkingState = ParkingState.DrivingToAisle;
+                            }
+                        }
+                    }
+                    else if (MoveKinematicToward(_activeParkingLot.drivewayEntrancePoint, 4.6f, dt, false, out blocked))
+                    {
+                        _activeParkingLot.ReleaseDriveway(vehicleId);
+                        _parkingState = ParkingState.DrivingToAisle;
+                    }
+                    break;
+
+                case ParkingState.DrivingToAisle:
+                    leftSignal = true;
+                    checkStuck = true;
+                    if (MoveKinematicToward(_reservedStall.aisleApproachPosition, 3.8f, dt, false, out blocked))
+                    {
+                        _parkingState = ParkingState.DrivingToStall;
+                    }
+                    break;
+
+                case ParkingState.DrivingToStall:
+                    checkStuck = true;
+                    if (MoveKinematicToward(_reservedStall.worldPosition, 2.9f, dt, false, out blocked))
+                    {
+                        transform.position = _reservedStall.worldPosition;
+                        transform.rotation = _reservedStall.worldRotation;
+                        speed = 0f;
+                        acceleration = 0f;
+                        _parkingStuckTimer = 0f;
+                        _parkingState = ParkingState.Parked;
+                    }
+                    break;
+
+                case ParkingState.Parked:
+                    speed = 0f;
+                    acceleration = 0f;
+                    _parkingDwellTimer -= dt;
+                    if (_parkingDwellTimer <= 0f)
+                    {
+                        _parkingStuckTimer = 0f;
+                        _parkingState = ParkingState.ReversingToAisle;
+                    }
+                    break;
+
+                case ParkingState.ReversingToAisle:
+                    rightSignal = true;
+                    checkStuck = true;
+                    if (MoveKinematicToward(_reservedStall.aisleApproachPosition, 2.3f, dt, true, out blocked))
+                    {
+                        _parkingState = ParkingState.ExitingDriveway;
+                    }
+                    break;
+
+                case ParkingState.ExitingDriveway:
+                    rightSignal = true;
+                    checkStuck = true;
+                    if (!_activeParkingLot.IsDrivewayFreeFor(vehicleId))
+                    {
+                        speed = 0f;
+                        acceleration = -2.0f;
+                        checkStuck = false;
+                        break;
+                    }
+                    if (MoveKinematicToward(_activeParkingLot.drivewayEntrancePoint, 3.6f, dt, false, out blocked))
+                    {
+                        if (_activeParkingLot.TryAcquireDriveway(vehicleId))
+                        {
+                            _parkingCurveIndex = 0;
+                            _parkingState = ParkingState.MergingToRoad;
+                        }
+                        else
+                        {
+                            speed = 0f;
+                            acceleration = -2.0f;
+                        }
+                    }
+                    break;
+
+                case ParkingState.MergingToRoad:
+                {
+                    rightSignal = true;
+                    if (currentLane == null)
+                    {
+                        ReleaseActiveParkingStall();
+                        _parkingState = ParkingState.None;
+                        return;
+                    }
+
+                    float rejoinDist = Mathf.Clamp(
+                        _activeParkingLot.laneEntryDistance + 5.0f,
+                        2.0f,
+                        Mathf.Max(2.0f, currentLane.TotalLength - 6.0f));
+
+                    // Yield at the driveway mouth until the target road lane has a safe gap
+                    if (_parkingCurveIndex == 0)
+                    {
+                        bool roadClear = true;
+                        IReadOnlyList<IRoadVehicle> laneVehs = currentLane.Vehicles;
+                        for (int i = 0; i < laneVehs.Count; i++)
+                        {
+                            IRoadVehicle other = laneVehs[i];
+                            if (other == null || other.VehicleId == vehicleId)
+                            {
+                                continue;
+                            }
+
+                            if (other.DistanceAlongLane >= rejoinDist - 7.5f && other.DistanceAlongLane <= rejoinDist + 5.5f)
+                            {
+                                roadClear = false;
+                                break;
+                            }
+                        }
+
+                        if (!roadClear)
+                        {
+                            speed = 0f;
+                            acceleration = -2.0f;
+                            break;
+                        }
+                    }
+                    else
+                    {
+                        checkStuck = true;
+                    }
+
+                    bool finishedMerge;
+                    if (_activeParkingLot.exitCurvePoints != null && _activeParkingLot.exitCurvePoints.Count > 0)
+                    {
+                        Vector3 wp = _activeParkingLot.exitCurvePoints[_parkingCurveIndex];
+                        finishedMerge = false;
+                        if (MoveKinematicToward(wp, 4.4f, dt, false, out blocked))
+                        {
+                            _parkingCurveIndex++;
+                            if (_parkingCurveIndex >= _activeParkingLot.exitCurvePoints.Count)
+                            {
+                                finishedMerge = true;
+                            }
+                        }
+                    }
+                    else
+                    {
+                        Vector3 rejoinWorld = currentLane.SamplePosition(rejoinDist);
+                        finishedMerge = MoveKinematicToward(rejoinWorld, 4.4f, dt, false, out blocked);
+                    }
+
+                    if (finishedMerge)
+                    {
+                        ReleaseActiveParkingStall();
+                        _hasParkedThisTrip = true;
+                        _parkingState = ParkingState.None;
+                        distanceAlongLane = rejoinDist;
+                        speed = 3.8f;
+                        acceleration = 1.0f;
+                        currentLane.RegisterVehicle(this);
+                        UpdateTransformAndVisuals();
+                        return;
+                    }
+                    break;
+                }
+
+                case ParkingState.Recovering:
+                    leftSignal = true;
+                    rightSignal = true;
+                    _recoverTimer -= dt;
+                    bool reachedRecover = MoveKinematicToward(_recoverTarget, 2.4f, dt, _recoverReverse, out _);
+                    if (reachedRecover || _recoverTimer <= 0f)
+                    {
+                        _parkingStuckTimer = 0f;
+                        _parkingState = _recoverResumeState;
+                    }
+                    break;
+            }
+
+            // Stuck/deadlock recovery: if blocked for >= 2.0s during maneuvering, reverse & change approach angle
+            if (checkStuck)
+            {
+                if (blocked || speed < 0.25f)
+                {
+                    _parkingStuckTimer += dt;
+                    if (_parkingStuckTimer >= 2.0f)
+                    {
+                        _recoverResumeState = _parkingState;
+                        _recoverReverse = (_parkingState != ParkingState.ReversingToAisle);
+                        _recoverTimer = 1.35f;
+                        _parkingStuckTimer = 0f;
+                        _recoverAttempts++;
+                        float sideSign = ((vehicleId + _recoverAttempts) % 2 == 0) ? 1f : -1f;
+                        Vector3 fwd = transform.forward;
+                        fwd.y = 0f;
+                        fwd = fwd.sqrMagnitude > 1e-6f ? fwd.normalized : Vector3.forward;
+                        Vector3 right = new Vector3(fwd.z, 0f, -fwd.x);
+                        Vector3 offset = (_recoverReverse ? -fwd : fwd) * 2.3f + right * (sideSign * 1.15f);
+                        _recoverTarget = transform.position + offset;
+                        _recoverTarget.y = transform.position.y;
+                        _parkingState = ParkingState.Recovering;
+                    }
+                }
+                else
+                {
+                    _parkingStuckTimer = 0f;
+                }
+            }
+
+            if (_visuals != null)
+            {
+                _visuals.UpdateVisuals(speed, acceleration, leftSignal, rightSignal, localSimTime);
+            }
+        }
+
+        private void ReleaseActiveParkingStall()
+        {
+            if (_activeParkingLot != null)
+            {
+                _activeParkingLot.ReleaseDriveway(vehicleId);
+                if (_reservedStallIndex >= 0)
+                {
+                    _activeParkingLot.ReleaseStall(_reservedStallIndex, vehicleId);
+                }
+            }
+            _activeParkingLot = null;
+            _reservedStallIndex = -1;
+            _parkingStuckTimer = 0f;
+            _recoverTimer = 0f;
+            _recoverAttempts = 0;
+        }
+
         private void UnregisterFromAllRoadStructures()
         {
+            ReleaseActiveParkingStall();
+            _parkingState = ParkingState.None;
+
             if (currentLane != null)
             {
                 currentLane.UnregisterVehicle(this);

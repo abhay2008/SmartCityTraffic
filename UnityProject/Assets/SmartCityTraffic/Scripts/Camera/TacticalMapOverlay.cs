@@ -13,9 +13,9 @@ namespace SmartCityTraffic.CameraSystem
     {
         public const float StopBarLayerY = 0.029f;
         public const float TacticalQueueLayerY = 0.04f;
-        public const float CommArrowLayerY = 3.6f;
+        public const float CommArrowLayerY = 6.5f;
         public const float CommArrowLayerY2D = 36.0f;
-        private const int CommArcSegments = 15;
+        private const int CommArcSegments = 20;
         private const int MaxCommArrowPool = 36;
 
         private static readonly int ColorPropertyId = Shader.PropertyToID("_Color");
@@ -30,9 +30,9 @@ namespace SmartCityTraffic.CameraSystem
 
         private static readonly Color Chevron2DColor = new Color(0.28f, 0.90f, 1.0f, 0.92f);
 
-        private static readonly Color PlatoonCommColor = new Color(0.12f, 0.95f, 0.72f, 1.0f);
-        private static readonly Color BackpressureCommColor = new Color(1.0f, 0.42f, 0.12f, 1.0f);
-        private static readonly Color RoundaboutThrottleCommColor = new Color(0.96f, 0.22f, 0.88f, 1.0f);
+        private static readonly Color PlatoonCommColor = new Color(0.22f, 0.78f, 0.98f, 1.0f);
+        private static readonly Color BackpressureCommColor = new Color(0.98f, 0.64f, 0.12f, 1.0f);
+        private static readonly Color RoundaboutThrottleCommColor = new Color(0.94f, 0.28f, 0.62f, 1.0f);
 
         [Header("Scene Dependencies")]
         public RoadGraph roadGraph;
@@ -766,11 +766,12 @@ namespace SmartCityTraffic.CameraSystem
                 {
                     p0.y = CommArrowLayerY;
                     p2.y = CommArrowLayerY;
-                    p1.y = 7.4f + tierOffset * 0.7f;
+                    p1.y = 10.6f + tierOffset * 0.6f;
                 }
 
                 Color commColor = GetColorForMessageType(msg.messageType);
-                commColor.a = is2D ? 0.90f : 0.85f;
+                Color tailColor = new Color(commColor.r, commColor.g, commColor.b, is2D ? 0.24f : 0.16f);
+                Color tipColor = new Color(commColor.r, commColor.g, commColor.b, is2D ? 0.92f : 0.84f);
 
                 int pointCount = CommArcSegments + 1;
                 arrow.line.positionCount = pointCount;
@@ -782,13 +783,13 @@ namespace SmartCityTraffic.CameraSystem
                     arrow.line.SetPosition(s, arcPt);
                 }
 
-                float lineW = is2D ? 0.85f : 0.28f;
-                arrow.line.startWidth = lineW;
-                arrow.line.endWidth = lineW;
-                arrow.line.startColor = commColor;
-                arrow.line.endColor = commColor;
+                // Sleek tapered ribbon with directional fade from origin to destination
+                arrow.line.startWidth = is2D ? 0.28f : 0.10f;
+                arrow.line.endWidth = is2D ? 0.62f : 0.24f;
+                arrow.line.startColor = tailColor;
+                arrow.line.endColor = tipColor;
 
-                float phase = Mathf.Repeat(unscaledTime * 0.95f + i * 0.19f, 1.0f);
+                float phase = Mathf.Repeat(unscaledTime * 0.82f + i * 0.21f, 1.0f);
                 float invPhase = 1.0f - phase;
                 Vector3 headPos = invPhase * invPhase * p0 + 2.0f * invPhase * phase * p1 + phase * phase * p2;
                 Vector3 tangent = 2.0f * invPhase * (p1 - p0) + 2.0f * phase * (p2 - p1);
@@ -803,11 +804,11 @@ namespace SmartCityTraffic.CameraSystem
 
                 arrow.headTransform.position = headPos;
                 arrow.headTransform.rotation = Quaternion.LookRotation(tangent, Vector3.up);
-                float headScale = is2D ? 2.35f : 1.45f;
-                arrow.headTransform.localScale = new Vector3(headScale, 1.0f, headScale * 1.2f);
+                float headScale = is2D ? 1.85f : 1.05f;
+                arrow.headTransform.localScale = new Vector3(headScale, 0.85f, headScale * 1.35f);
 
                 _mpb.Clear();
-                _mpb.SetColor(ColorPropertyId, commColor);
+                _mpb.SetColor(ColorPropertyId, tipColor);
                 arrow.headRenderer.SetPropertyBlock(_mpb);
             }
 

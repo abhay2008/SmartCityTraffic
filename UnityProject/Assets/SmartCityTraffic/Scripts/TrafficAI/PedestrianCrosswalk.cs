@@ -1,0 +1,517 @@
+using System;
+using System.Collections.Generic;
+using Unity.Scripting.LifecycleManagement;
+using UnityEngine;
+using SmartCityTraffic.RoadNetwork;
+using SmartCityTraffic.Signals;
+
+namespace SmartCityTraffic.TrafficAI
+{
+    public enum PedestrianSignalAspect
+    {
+        DontWalk = 0,
+        Walk = 1,
+        FlashingDontWalk = 2
+    }
+
+    /// <summary>
+    /// Demand-actuated, traffic-aware pedestrian crosswalk implementing MUTCD Section 4I.06.
+    /// Tracks waiting pedestrians near the crossing sidewalk, dynamically arbitrates priority
+    /// between pedestrians and vehicles based on local traffic load, drives Green/Red pedestrian
+    /// signal posts + curb light bars, and provides look-both-ways safety checks.
+    /// </summary>
+    [DisallowMultipleComponent]
+    [NoAutoStaticsCleanup]
+    public class PedestrianCrosswalk : MonoBehaviour
+    {
+        private static readonly int ColorProp = Shader.PropertyToID("_Color");
+        private static readonly int EmissionColorProp = Shader.PropertyToID("_EmissionColor");
+
+        private static readonly Color WalkOnColor = new Color(0.08f, 0.96f, 0.44f, 1.0f);
+        private static readonly Color DontWalkOnColor = new Color(1.00f, 0.20f, 0.14f, 1.0f);
+        private static readonly Color FlashingOnColor = new Color(1.00f, 0.56f, 0.10f, 1.0f);
+        private static readonly Color LensOffColor = new Color(0.11f, 0.13f, 0.15f, 1.0f);
+
+        private static readonly List<PedestrianCrosswalk> AllActiveCrosswalks = new List<PedestrianCrosswalk>(32);
+
+        [Header("Crosswalk Identity & Signal Link")]
+        public string crosswalkId;
+        public IntersectionNode intersectionNode;
+        public SignalController signalController;
+        public string corridorId;
+        public bool isSignalized = true;
+
+        [Header("Crosswalk Geometry")]
+        public Vector3 curbPointA;
+        public Vector3 curbPointB;
+        public Vector3 center;
+        public float crossingLength = 7.0f;
+        public float crosswalkWidth = 2.6f;
+
+        [Header("Curbside Pedestrian Signal Visuals")]
+        public Renderer walkLensA;
+        public Renderer dontWalkLensA;
+        public Renderer beaconA;
+        public Renderer curbBarA;
+        public Renderer walkLensB;
+        public Renderer dontWalkLensB;
+        public Renderer beaconB;
+        public Renderer curbBarB;
+
+        [Header("MUTCD & Traffic-Priority Timing")]
+        public float designWalkingSpeedMps = 1.10f; // MUTCD 3.5 ft/s (~1.07 m/s)
+        public float minClearanceSeconds = 3.0f;
+        public float maxClearanceSeconds = 6.0f;
+        public float pedPriorityWalkHoldSeconds = 6.5f;
+        public float maxPedestrianWaitSeconds = 13.0f;
+        public float emissionIntensity = 2.4f;
+
+        private PedestrianSignalAspect _currentAspect = PedestrianSignalAspect.DontWalk;
+        private bool _lastFlashLit;
+        private bool _visualsInitialized;
+        private int _activePedestriansInside;
+        private int _waitingPedestriansCount;
+        private float _waitElapsedSeconds;
+        private float _pedPriorityTimer;
+        private MaterialPropertyBlock _mpb;
+
+        public static IReadOnlyList<PedestrianCrosswalk> ActiveCrosswalks => AllActiveCrosswalks;
+        public PedestrianSignalAspect CurrentAspect => _currentAspect;
+        public int ActivePedestriansInside => _activePedestriansInside;
+        public int WaitingPedestriansCount => _waitingPedestriansCount;
+        public bool HasPedestriansCrossing => _activePedestriansInside > 0;
+        public bool HasWaitingPedestrians => _waitingPedestriansCount > 0;
+        public bool IsVehicleYieldRequired =>
+            _activePedestriansInside > 0 ||
+            (_currentAspect == PedestrianSignalAspect.Walk && _waitingPedestriansCount > 0);
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        public static void ClearStaticRegistries()
+        {
+            AllActiveCrosswalks.Clear();
+        }
+
+        private void Awake()
+        {
+            _mpb = new MaterialPropertyBlock();
+            if (!AllActiveCrosswalks.Contains(this))
+            {
+                AllActiveCrosswalks.Add(this);
+            }
+        }
+
+        private void Start()
+        {
+            UpdateSignalState(forceVisuals: true);
+        }
+
+        private void OnDestroy()
+        {
+            AllActiveCrosswalks.Remove(this);
+        }
+
+        private void LateUpdate()
+        {
+            float dt = Time.deltaTime;
+            if (_waitingPedestriansCount > 0 && _currentAspect != PedestrianSignalAspect.Walk)
+            {
+                _waitElapsedSeconds += dt;
+            }
+            else if (_waitingPedestriansCount == 0)
+            {
+                _waitElapsedSeconds = 0f;
+            }
+
+            if (_pedPriorityTimer > 0f)
+            {
+                _pedPriorityTimer = Mathf.Max(0f, _pedPriorityTimer - dt);
+            }
+
+            UpdateSignalState(forceVisuals: false);
+        }
+
+        public void RegisterWaitingPedestrian()
+        {
+            _waitingPedestriansCount++;
+        }
+
+        public void UnregisterWaitingPedestrian()
+        {
+            _waitingPedestriansCount = Mathf.Max(0, _waitingPedestriansCount - 1);
+            if (_waitingPedestriansCount == 0)
+            {
+                _waitElapsedSeconds = 0f;
+            }
+        }
+
+        public void NotifyPedestrianEntered()
+        {
+            _activePedestriansInside++;
+        }
+
+        public void NotifyPedestrianExited()
+        {
+            _activePedestriansInside = Mathf.Max(0, _activePedestriansInside - 1);
+        }
+
+        public const float StoppedVehicleSpeedThresholdMps = 0.35f;
+        public const float MinSafeApproachEdgeGapMeters = 7.0f;
+        public const float MinSafeTimeGapSeconds = 2.4f;
+        public const float VehicleComfortDecelMps2 = 2.8f;
+
+        /// <summary>
+        /// Look-both-ways safety check for pedestrians before stepping off the curb.
+        /// Pedestrians only cross when:
+        /// 1. No vehicle is occupying or straddling the crosswalk box, AND
+        /// 2. Every approaching vehicle on conflicting lanes/connectors is either stopped
+        ///    (Speed &lt;= 0.35 m/s) outside the crosswalk OR beyond the required safe distance limit
+        ///    (max(7.0 m, braking distance + 2.5 m, Speed * 2.4 s)).
+        /// </summary>
+        public bool IsSafeToStepIntoCrosswalk()
+        {
+            IReadOnlyList<VehicleAgent> vehicles = VehicleAgent.ActiveAgents;
+            if (vehicles == null || vehicles.Count == 0)
+            {
+                return true;
+            }
+
+            Vector3 cwDir = curbPointB - curbPointA;
+            cwDir.y = 0f;
+            float cwLen = cwDir.magnitude;
+            if (cwLen < 0.5f)
+            {
+                return true;
+            }
+            cwDir /= cwLen;
+            Vector3 cwNormal = new Vector3(cwDir.z, 0f, -cwDir.x);
+            float halfLen = cwLen * 0.5f + 1.0f;
+            const float maxLookaheadSq = 42.0f * 42.0f;
+
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                VehicleAgent v = vehicles[i];
+                if (v == null || v.IsCompleted)
+                {
+                    continue;
+                }
+
+                Vector3 rel = v.transform.position - center;
+                rel.y = 0f;
+                float distSq = rel.sqrMagnitude;
+                if (distSq > maxLookaheadSq)
+                {
+                    continue;
+                }
+
+                float alongCw = Mathf.Abs(Vector3.Dot(rel, cwDir));
+                float absPerp = Mathf.Abs(Vector3.Dot(rel, cwNormal));
+                float halfOverlapPerp = crosswalkWidth * 0.5f + v.Length * 0.5f;
+                float edgeGap = absPerp - halfOverlapPerp;
+
+                // 1. Vehicle is literally occupying or straddling the crosswalk right now (even if stopped)
+                if (alongCw <= halfLen + 0.6f && edgeGap <= 1.0f)
+                {
+                    return false;
+                }
+
+                // 2. If the vehicle is stopped outside the crosswalk, it is safe to cross
+                if (v.Speed <= StoppedVehicleSpeedThresholdMps)
+                {
+                    continue;
+                }
+
+                // 3. Turning or roundabout vehicles about to exit onto this crosswalk's corridor
+                if (!string.IsNullOrEmpty(corridorId) && distSq <= 16.0f * 16.0f)
+                {
+                    JunctionConnector activeConn = v.CurrentConnector;
+                    if (activeConn != null && activeConn.outgoingLane != null &&
+                        string.Equals(activeConn.outgoingLane.corridorId, corridorId, StringComparison.Ordinal))
+                    {
+                        return false;
+                    }
+
+                    if (v.CurrentLane != null && v.CurrentLane.isRoundaboutArc)
+                    {
+                        JunctionConnector nextConn = v.UpcomingConnector;
+                        if (nextConn != null && nextConn.outgoingLane != null &&
+                            string.Equals(nextConn.outgoingLane.corridorId, corridorId, StringComparison.Ordinal))
+                        {
+                            return false;
+                        }
+                    }
+                }
+
+                // 4. Moving vehicle approaching along a conflicting path toward the crosswalk
+                Vector3 vFwd = v.transform.forward;
+                vFwd.y = 0f;
+                if (vFwd.sqrMagnitude > 1e-5f)
+                {
+                    vFwd.Normalize();
+                    Vector3 vRight = new Vector3(vFwd.z, 0f, -vFwd.x);
+                    float carToCwFwd = Vector3.Dot(-rel, vFwd);
+                    float carToCwLat = Mathf.Abs(Vector3.Dot(-rel, vRight));
+
+                    // Crosswalk is ahead of the car and within its forward sweep
+                    if (carToCwFwd > 0.0f && carToCwLat <= halfLen + v.Width * 0.5f + 1.2f)
+                    {
+                        float brakingDist = v.Speed * 0.6f + (v.Speed * v.Speed) / (2.0f * VehicleComfortDecelMps2) + 2.5f;
+                        float timeGapDist = v.Speed * MinSafeTimeGapSeconds;
+                        float requiredEdgeGap = Mathf.Max(MinSafeApproachEdgeGapMeters, Mathf.Max(brakingDist, timeGapDist));
+                        if (edgeGap <= requiredEdgeGap)
+                        {
+                            return false;
+                        }
+                    }
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>
+        /// Counts vehicles approaching or queued near this crosswalk to arbitrate
+        /// pedestrian vs. vehicle priority dynamically.
+        /// </summary>
+        private int CountNearbyConflictingVehicles()
+        {
+            int count = 0;
+            IReadOnlyList<VehicleAgent> vehicles = VehicleAgent.ActiveAgents;
+            if (vehicles == null)
+            {
+                return 0;
+            }
+
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                VehicleAgent v = vehicles[i];
+                if (v == null || v.IsCompleted)
+                {
+                    continue;
+                }
+
+                Vector3 rel = v.transform.position - center;
+                rel.y = 0f;
+                if (rel.sqrMagnitude > 324.0f) // 18 m radius
+                {
+                    continue;
+                }
+
+                // Check if vehicle is heading toward this crosswalk
+                Vector3 vFwd = v.transform.forward;
+                vFwd.y = 0f;
+                if (vFwd.sqrMagnitude > 1e-5f)
+                {
+                    vFwd.Normalize();
+                    if (Vector3.Dot(vFwd, -rel.normalized) > 0.35f)
+                    {
+                        count++;
+                    }
+                }
+            }
+
+            return count;
+        }
+
+        public void UpdateSignalState(bool forceVisuals = false)
+        {
+            PedestrianSignalAspect nextAspect = EvaluateSignalAspect();
+            bool flashLit = nextAspect == PedestrianSignalAspect.FlashingDontWalk &&
+                            (Mathf.FloorToInt(Time.time * 5.0f) % 2 == 0);
+
+            if (!forceVisuals && _visualsInitialized && nextAspect == _currentAspect &&
+                (nextAspect != PedestrianSignalAspect.FlashingDontWalk || flashLit == _lastFlashLit))
+            {
+                return;
+            }
+
+            _currentAspect = nextAspect;
+            _lastFlashLit = flashLit;
+            _visualsInitialized = true;
+            ApplyVisuals(nextAspect, flashLit);
+        }
+
+        private PedestrianSignalAspect EvaluateSignalAspect()
+        {
+            // Actuated crossing: if nobody is waiting near the sidewalk and nobody is crossing,
+            // keep the pedestrian light Solid Red so vehicle flow is never unnecessarily blocked.
+            if (_waitingPedestriansCount == 0 && _activePedestriansInside == 0 && _pedPriorityTimer <= 0f)
+            {
+                return PedestrianSignalAspect.DontWalk;
+            }
+
+            // If a pedestrian priority grant is actively counting down:
+            if (_pedPriorityTimer > 0f)
+            {
+                return _pedPriorityTimer > 2.2f
+                    ? PedestrianSignalAspect.Walk
+                    : PedestrianSignalAspect.FlashingDontWalk;
+            }
+
+            int nearbyVehicles = CountNearbyConflictingVehicles();
+
+            // Unsignalized crosswalk (e.g. RB_1): give pedestrians Green when traffic is light
+            // or they have waited >= 7 s, and never interrupt a heavy platoon unless capped.
+            if (!isSignalized || signalController == null)
+            {
+                if (_activePedestriansInside > 0)
+                {
+                    return PedestrianSignalAspect.FlashingDontWalk;
+                }
+
+                bool grantPedPriority = nearbyVehicles <= 1 ||
+                                        (_waitingPedestriansCount >= 2 && nearbyVehicles <= 2) ||
+                                        _waitElapsedSeconds >= 7.0f;
+                if (grantPedPriority && IsSafeToStepIntoCrosswalk())
+                {
+                    _pedPriorityTimer = pedPriorityWalkHoldSeconds;
+                    _waitElapsedSeconds = 0f;
+                    return PedestrianSignalAspect.Walk;
+                }
+
+                return PedestrianSignalAspect.DontWalk;
+            }
+
+            SignalAspect vehAspect = signalController.CurrentAspect;
+            SignalPhase activePhase = signalController.ActivePhase;
+
+            // Buffer / All-Red clearance interval: hold pedestrians
+            if (vehAspect == SignalAspect.Red || activePhase == null)
+            {
+                return _activePedestriansInside > 0
+                    ? PedestrianSignalAspect.FlashingDontWalk
+                    : PedestrianSignalAspect.DontWalk;
+            }
+
+            // Check whether the active vehicle phase serves incoming traffic from this corridor
+            bool hasIncomingFromCorridor = false;
+            if (intersectionNode != null && intersectionNode.incomingLanes != null)
+            {
+                for (int i = 0; i < intersectionNode.incomingLanes.Count; i++)
+                {
+                    LaneSegment lane = intersectionNode.incomingLanes[i];
+                    if (lane != null && string.Equals(lane.corridorId, corridorId, StringComparison.Ordinal))
+                    {
+                        hasIncomingFromCorridor = true;
+                        break;
+                    }
+                }
+            }
+
+            bool conflictsWithActivePhase = false;
+            if (hasIncomingFromCorridor)
+            {
+                if (activePhase.servedIncomingLanes != null)
+                {
+                    for (int i = 0; i < activePhase.servedIncomingLanes.Count; i++)
+                    {
+                        LaneSegment lane = activePhase.servedIncomingLanes[i];
+                        if (lane != null && string.Equals(lane.corridorId, corridorId, StringComparison.Ordinal))
+                        {
+                            conflictsWithActivePhase = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            else if (activePhase.allowedConnectors != null)
+            {
+                for (int i = 0; i < activePhase.allowedConnectors.Count; i++)
+                {
+                    JunctionConnector c = activePhase.allowedConnectors[i];
+                    if (c != null && c.outgoingLane != null &&
+                        string.Equals(c.outgoingLane.corridorId, corridorId, StringComparison.Ordinal) &&
+                        c.turnType == TurnType.Straight)
+                    {
+                        conflictsWithActivePhase = true;
+                        break;
+                    }
+                }
+            }
+
+            // Conflicting vehicle phase is active: arbitrate based on traffic load vs pedestrian wait!
+            if (conflictsWithActivePhase)
+            {
+                // If vehicle traffic is light (<= 1 vehicle) OR pedestrians waited past max cap,
+                // grant a brief actuated pedestrian priority window once the crosswalk is clear.
+                bool overrideForPedestrians = _waitingPedestriansCount > 0 &&
+                                              ((nearbyVehicles == 0 && _waitElapsedSeconds >= 2.5f) ||
+                                               (nearbyVehicles <= 1 && _waitingPedestriansCount >= 2 && _waitElapsedSeconds >= 5.0f) ||
+                                               _waitElapsedSeconds >= maxPedestrianWaitSeconds);
+                if (overrideForPedestrians && IsSafeToStepIntoCrosswalk())
+                {
+                    _pedPriorityTimer = pedPriorityWalkHoldSeconds;
+                    _waitElapsedSeconds = 0f;
+                    return PedestrianSignalAspect.Walk;
+                }
+
+                return _activePedestriansInside > 0
+                    ? PedestrianSignalAspect.FlashingDontWalk
+                    : PedestrianSignalAspect.DontWalk;
+            }
+
+            // Non-conflicting vehicle phase is active (parallel traffic is Green, this arm is Red):
+            if (vehAspect == SignalAspect.Amber)
+            {
+                return PedestrianSignalAspect.FlashingDontWalk;
+            }
+
+            PhaseStatusSnapshot snap = signalController.GetStatusSnapshot();
+            float clearanceTime = Mathf.Clamp(
+                crossingLength / Mathf.Max(0.8f, designWalkingSpeedMps),
+                minClearanceSeconds,
+                maxClearanceSeconds);
+
+            if (snap.remainingOrTargetSeconds > clearanceTime)
+            {
+                return PedestrianSignalAspect.Walk;
+            }
+
+            return PedestrianSignalAspect.FlashingDontWalk;
+        }
+
+        private void ApplyVisuals(PedestrianSignalAspect aspect, bool flashLit)
+        {
+            if (_mpb == null)
+            {
+                _mpb = new MaterialPropertyBlock();
+            }
+
+            bool walkLit = aspect == PedestrianSignalAspect.Walk;
+            bool dontWalkLit = aspect == PedestrianSignalAspect.DontWalk ||
+                               (aspect == PedestrianSignalAspect.FlashingDontWalk && flashLit);
+
+            Color walkColor = walkLit ? WalkOnColor : LensOffColor;
+            Color dontWalkColor = aspect == PedestrianSignalAspect.FlashingDontWalk
+                ? (flashLit ? FlashingOnColor : LensOffColor)
+                : (dontWalkLit ? DontWalkOnColor : LensOffColor);
+
+            Color beaconColor = walkLit
+                ? WalkOnColor
+                : (aspect == PedestrianSignalAspect.FlashingDontWalk
+                    ? (flashLit ? FlashingOnColor : LensOffColor)
+                    : DontWalkOnColor);
+
+            SetLens(walkLensA, walkColor, walkLit);
+            SetLens(walkLensB, walkColor, walkLit);
+            SetLens(dontWalkLensA, dontWalkColor, dontWalkLit);
+            SetLens(dontWalkLensB, dontWalkColor, dontWalkLit);
+            SetLens(beaconA, beaconColor, walkLit || dontWalkLit);
+            SetLens(beaconB, beaconColor, walkLit || dontWalkLit);
+            SetLens(curbBarA, beaconColor, walkLit || dontWalkLit);
+            SetLens(curbBarB, beaconColor, walkLit || dontWalkLit);
+        }
+
+        private void SetLens(Renderer r, Color color, bool lit)
+        {
+            if (r == null)
+            {
+                return;
+            }
+
+            r.GetPropertyBlock(_mpb);
+            _mpb.SetColor(ColorProp, color);
+            _mpb.SetColor(EmissionColorProp, lit ? color * emissionIntensity : Color.black);
+            r.SetPropertyBlock(_mpb);
+        }
+    }
+}
