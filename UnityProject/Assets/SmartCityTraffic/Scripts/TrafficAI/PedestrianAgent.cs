@@ -280,6 +280,8 @@ namespace SmartCityTraffic.TrafficAI
                 // Register as waiting near the crosswalk curb so the actuated signal detects us
                 SetWaitingCrosswalk(crosswalk);
 
+                // Refresh crosswalk aspect immediately so pedestrians never step off on a 1-frame stale Walk light
+                crosswalk.UpdateSignalState(forceVisuals: false);
                 bool lightIsGreen = crosswalk.CurrentAspect == PedestrianSignalAspect.Walk;
                 bool roadIsSafe = lightIsGreen && crosswalk.IsSafeToStepIntoCrosswalk();
 

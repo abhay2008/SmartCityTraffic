@@ -34,10 +34,18 @@ namespace SmartCityTraffic.Signals
         [SerializeField] private bool lastIsExtending;
         [SerializeField] private float lastRemainingOrTargetSeconds;
 
+        [Header("Exclusive Pedestrian Phase (All-Red for Cars)")]
+        public float pedestrianScrambleDuration = 8.5f;
+        public float pedestrianScrambleCooldown = 14.0f;
+
         private ITrafficController _controller;
         private float[] _lastPhaseScores = Array.Empty<float>();
         private readonly List<NeighborMessage> _latestIncomingMessages = new List<NeighborMessage>(8);
         private readonly List<NeighborMessage> _latestOutgoingMessages = new List<NeighborMessage>(8);
+        private bool _pedPhaseRequested;
+        private bool _pedScrambleActive;
+        private float _pedScrambleRemaining;
+        private float _pedScrambleCooldownRemaining;
 
         public bool DrivenExternally
         {
@@ -53,9 +61,16 @@ namespace SmartCityTraffic.Signals
         public string DecisionReason => lastDecisionReason;
         public float ActivePhaseScore => lastActiveScore;
         public bool IsExtending => lastIsExtending;
+        public bool IsPedestrianScrambleActive => _pedScrambleActive;
+        public float PedestrianScrambleRemainingSeconds => _pedScrambleRemaining;
         public IReadOnlyList<float> LastPhaseScores => _lastPhaseScores;
         public IReadOnlyList<NeighborMessage> IncomingMessages => _latestIncomingMessages;
         public IReadOnlyList<NeighborMessage> OutgoingMessages => _latestOutgoingMessages;
+
+        public void RequestPedestrianPhase()
+        {
+            _pedPhaseRequested = true;
+        }
 
         public SignalPhase ActivePhase =>
             phases != null && activePhaseIndex >= 0 && activePhaseIndex < phases.Count
@@ -115,6 +130,10 @@ namespace SmartCityTraffic.Signals
             lastIsExtending = false;
             lastRemainingOrTargetSeconds = phases != null && phases.Count > 0 ? phases[0].fixedGreenDuration : 0f;
             lastDecisionReason = "Reset";
+            _pedPhaseRequested = false;
+            _pedScrambleActive = false;
+            _pedScrambleRemaining = 0f;
+            _pedScrambleCooldownRemaining = 0f;
 
             EnsureScoreBufferCapacity();
             Array.Clear(_lastPhaseScores, 0, _lastPhaseScores.Length);
@@ -148,8 +167,45 @@ namespace SmartCityTraffic.Signals
             CacheIncomingMessages(incomingMessages);
             EnsureScoreBufferCapacity();
 
+            if (!_pedScrambleActive && _pedScrambleCooldownRemaining > 0f)
+            {
+                _pedScrambleCooldownRemaining = Mathf.Max(0f, _pedScrambleCooldownRemaining - stepDt);
+            }
+
             activePhaseIndex = Mathf.Clamp(activePhaseIndex, 0, phases.Count - 1);
             SignalPhase currentPhase = phases[activePhaseIndex];
+
+            if (_pedScrambleActive)
+            {
+                currentAspect = SignalAspect.Red;
+                _pedScrambleRemaining = Mathf.Max(0f, _pedScrambleRemaining - stepDt);
+                lastIsExtending = false;
+                lastDecisionReason = "Pedestrian Crossing Phase (All-Red)";
+                lastRemainingOrTargetSeconds = _pedScrambleRemaining;
+
+                if (_pedScrambleRemaining <= 1e-5f)
+                {
+                    _pedScrambleActive = false;
+                    _pedPhaseRequested = false;
+                    _pedScrambleCooldownRemaining = Mathf.Max(4.0f, pedestrianScrambleCooldown);
+
+                    activePhaseIndex = (pendingPhaseIndex >= 0 && pendingPhaseIndex < phases.Count)
+                        ? pendingPhaseIndex
+                        : (activePhaseIndex + 1) % phases.Count;
+                    currentAspect = SignalAspect.Green;
+                    phaseElapsed = 0f;
+
+                    SignalPhase nextPhase = phases[activePhaseIndex];
+                    float nextMin = Mathf.Max(0.1f, nextPhase.minGreen);
+                    float nextMax = Mathf.Max(nextMin, nextPhase.maxGreen);
+                    lastRemainingOrTargetSeconds = _controller != null && _controller.Mode == ControlMode.FixedTime
+                        ? Mathf.Clamp(nextPhase.fixedGreenDuration, nextMin, nextMax)
+                        : nextMax;
+                }
+
+                ApplyConnectorAspects();
+                return;
+            }
 
             if (currentAspect == SignalAspect.Green)
             {
@@ -249,6 +305,21 @@ namespace SmartCityTraffic.Signals
 
                 if (phaseElapsed >= effectiveAllRed - 1e-5f)
                 {
+                    // If waiting pedestrians requested an exclusive crossing phase, hold ALL cars on RED
+                    // and grant a dedicated conflict-free pedestrian Walk + FlashingDontWalk window first.
+                    if (_pedPhaseRequested && _pedScrambleCooldownRemaining <= 0f)
+                    {
+                        _pedScrambleActive = true;
+                        _pedScrambleRemaining = Mathf.Max(5.0f, pedestrianScrambleDuration);
+                        _pedPhaseRequested = false;
+                        currentAspect = SignalAspect.Red;
+                        phaseElapsed = 0f;
+                        lastDecisionReason = "Pedestrian Crossing Phase (All-Red)";
+                        lastRemainingOrTargetSeconds = _pedScrambleRemaining;
+                        ApplyConnectorAspects();
+                        return;
+                    }
+
                     activePhaseIndex = (pendingPhaseIndex >= 0 && pendingPhaseIndex < phases.Count)
                         ? pendingPhaseIndex
                         : (activePhaseIndex + 1) % phases.Count;

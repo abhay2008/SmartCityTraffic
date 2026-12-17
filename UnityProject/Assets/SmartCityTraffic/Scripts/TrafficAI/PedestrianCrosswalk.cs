@@ -117,6 +117,10 @@ namespace SmartCityTraffic.TrafficAI
             if (_waitingPedestriansCount > 0 && _currentAspect != PedestrianSignalAspect.Walk)
             {
                 _waitElapsedSeconds += dt;
+                if (isSignalized && signalController != null && _waitElapsedSeconds >= 3.5f)
+                {
+                    signalController.RequestPedestrianPhase();
+                }
             }
             else if (_waitingPedestriansCount == 0)
             {
@@ -392,10 +396,18 @@ namespace SmartCityTraffic.TrafficAI
                 return PedestrianSignalAspect.DontWalk;
             }
 
+            // Exclusive All-Red Pedestrian Phase: ALL vehicle lights at this junction are SOLID RED!
+            if (signalController.IsPedestrianScrambleActive)
+            {
+                return signalController.PedestrianScrambleRemainingSeconds > 3.8f
+                    ? PedestrianSignalAspect.Walk
+                    : PedestrianSignalAspect.FlashingDontWalk;
+            }
+
             SignalAspect vehAspect = signalController.CurrentAspect;
             SignalPhase activePhase = signalController.ActivePhase;
 
-            // Buffer / All-Red clearance interval: hold pedestrians
+            // Buffer / All-Red clearance interval between vehicle phases: hold pedestrians on DontWalk
             if (vehAspect == SignalAspect.Red || activePhase == null)
             {
                 return _activePedestriansInside > 0
@@ -403,45 +415,16 @@ namespace SmartCityTraffic.TrafficAI
                     : PedestrianSignalAspect.DontWalk;
             }
 
-            // Check whether the active vehicle phase serves incoming traffic from this corridor
-            bool hasIncomingFromCorridor = false;
-            if (intersectionNode != null && intersectionNode.incomingLanes != null)
-            {
-                for (int i = 0; i < intersectionNode.incomingLanes.Count; i++)
-                {
-                    LaneSegment lane = intersectionNode.incomingLanes[i];
-                    if (lane != null && string.Equals(lane.corridorId, corridorId, StringComparison.Ordinal))
-                    {
-                        hasIncomingFromCorridor = true;
-                        break;
-                    }
-                }
-            }
-
+            // Strict conflict check: if ANY active green vehicle movement enters OR exits across this
+            // crosswalk's corridor (Straight, Left, OR Right), pedestrians MUST wait on DontWalk so
+            // cars with a Green light are never blocked and never conflict with crossing pedestrians.
             bool conflictsWithActivePhase = false;
-            if (hasIncomingFromCorridor)
+            if (activePhase.servedIncomingLanes != null)
             {
-                if (activePhase.servedIncomingLanes != null)
+                for (int i = 0; i < activePhase.servedIncomingLanes.Count; i++)
                 {
-                    for (int i = 0; i < activePhase.servedIncomingLanes.Count; i++)
-                    {
-                        LaneSegment lane = activePhase.servedIncomingLanes[i];
-                        if (lane != null && string.Equals(lane.corridorId, corridorId, StringComparison.Ordinal))
-                        {
-                            conflictsWithActivePhase = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            else if (activePhase.allowedConnectors != null)
-            {
-                for (int i = 0; i < activePhase.allowedConnectors.Count; i++)
-                {
-                    JunctionConnector c = activePhase.allowedConnectors[i];
-                    if (c != null && c.outgoingLane != null &&
-                        string.Equals(c.outgoingLane.corridorId, corridorId, StringComparison.Ordinal) &&
-                        c.turnType == TurnType.Straight)
+                    LaneSegment lane = activePhase.servedIncomingLanes[i];
+                    if (lane != null && string.Equals(lane.corridorId, corridorId, StringComparison.Ordinal))
                     {
                         conflictsWithActivePhase = true;
                         break;
@@ -449,8 +432,30 @@ namespace SmartCityTraffic.TrafficAI
                 }
             }
 
-            // Conflicting vehicle phase is active (cars have GREEN): NEVER override a green vehicle signal!
-            // Pedestrians wait cleanly until the signal phase switches to the non-conflicting arm.
+            if (!conflictsWithActivePhase && activePhase.allowedConnectors != null)
+            {
+                for (int i = 0; i < activePhase.allowedConnectors.Count; i++)
+                {
+                    JunctionConnector c = activePhase.allowedConnectors[i];
+                    if (c == null)
+                    {
+                        continue;
+                    }
+
+                    bool entersFromCorridor = c.incomingLane != null &&
+                        string.Equals(c.incomingLane.corridorId, corridorId, StringComparison.Ordinal);
+                    bool exitsOntoCorridor = c.outgoingLane != null &&
+                        string.Equals(c.outgoingLane.corridorId, corridorId, StringComparison.Ordinal);
+
+                    if (entersFromCorridor || exitsOntoCorridor)
+                    {
+                        conflictsWithActivePhase = true;
+                        break;
+                    }
+                }
+            }
+
+            // Conflicting vehicle phase is active (cars have GREEN): NEVER turn Walk green!
             if (conflictsWithActivePhase)
             {
                 return _activePedestriansInside > 0
@@ -458,7 +463,7 @@ namespace SmartCityTraffic.TrafficAI
                     : PedestrianSignalAspect.DontWalk;
             }
 
-            // Non-conflicting vehicle phase is active (parallel traffic is Green, this arm is Red):
+            // Non-conflicting vehicle phase is active (ZERO car movements enter or exit across this leg):
             if (vehAspect == SignalAspect.Amber)
             {
                 return PedestrianSignalAspect.FlashingDontWalk;
@@ -466,9 +471,9 @@ namespace SmartCityTraffic.TrafficAI
 
             PhaseStatusSnapshot snap = signalController.GetStatusSnapshot();
             float clearanceTime = Mathf.Clamp(
-                crossingLength / Mathf.Max(0.8f, designWalkingSpeedMps),
+                crossingLength / Mathf.Max(1.35f, designWalkingSpeedMps),
                 minClearanceSeconds,
-                maxClearanceSeconds);
+                4.2f);
 
             if (snap.remainingOrTargetSeconds > clearanceTime)
             {
