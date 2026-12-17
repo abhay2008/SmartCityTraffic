@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using SmartCityTraffic.RoadNetwork;
+using SmartCityTraffic.Signals;
 using SmartCityTraffic.TrafficAI;
 
 namespace SmartCityTraffic.Tests.EditMode
@@ -711,6 +712,136 @@ namespace SmartCityTraffic.Tests.EditMode
             }
             Assert.Greater(veh.Speed, 4.0f,
                 $"Vehicle failed to resume after pedestrian cleared crosswalk! Speed was {veh.Speed:F2} m/s.");
+        }
+
+        [Test]
+        public void SignalizedCrosswalk_WaitsForPedestrianPhase_AndHoldsCarsRedUntilClear()
+        {
+            LaneSegment inLane = CreateStraightLane("L_In", "EW", new Vector3(-30f, 0f, 0f), new Vector3(-6f, 0f, 0f));
+            LaneSegment outStraight = CreateStraightLane("L_OutEW", "EW", new Vector3(6f, 0f, 0f), new Vector3(30f, 0f, 0f));
+            LaneSegment outTurn = CreateStraightLane("L_OutNS", "NS", new Vector3(0f, 0f, 10f), new Vector3(0f, 0f, 30f));
+
+            GameObject connStraightGo = new GameObject("ConnStraight");
+            connStraightGo.transform.SetParent(_root.transform, false);
+            JunctionConnector connStraight = connStraightGo.AddComponent<JunctionConnector>();
+            connStraight.connectorId = "C_Straight";
+            connStraight.incomingLane = inLane;
+            connStraight.outgoingLane = outStraight;
+            connStraight.turnType = TurnType.Straight;
+            connStraight.InitializeGeometry();
+
+            GameObject connTurnGo = new GameObject("ConnTurn");
+            connTurnGo.transform.SetParent(_root.transform, false);
+            JunctionConnector connTurn = connTurnGo.AddComponent<JunctionConnector>();
+            connTurn.connectorId = "C_TurnNS";
+            connTurn.incomingLane = inLane;
+            connTurn.outgoingLane = outTurn;
+            connTurn.turnType = TurnType.Left;
+            connTurn.InitializeGeometry();
+
+            GameObject nodeGo = new GameObject("SignalizedNode");
+            nodeGo.transform.SetParent(_root.transform, false);
+            IntersectionNode node = nodeGo.AddComponent<IntersectionNode>();
+            node.nodeId = "J_Test";
+            node.isSignalized = true;
+            node.incomingLanes.Add(inLane);
+            node.outgoingLanes.Add(outStraight);
+            node.outgoingLanes.Add(outTurn);
+            node.connectors.Add(connStraight);
+            node.connectors.Add(connTurn);
+
+            GameObject ctrlGo = new GameObject("SignalController");
+            ctrlGo.transform.SetParent(_root.transform, false);
+            SignalController controller = ctrlGo.AddComponent<SignalController>();
+            controller.intersectionNode = node;
+            controller.DrivenExternally = true;
+            controller.amberDuration = 0.2f;
+            controller.allRedDuration = 0.2f;
+            controller.pedestrianWalkWindowSeconds = 0.4f;
+            controller.pedestrianPhaseMinIntervalSeconds = 0f;
+            controller.phases = new List<SignalPhase>
+            {
+                new SignalPhase
+                {
+                    phaseId = "P_TurnNS_A",
+                    allowedConnectors = new List<JunctionConnector> { connTurn },
+                    fixedGreenDuration = 0.5f,
+                    minGreen = 0.2f,
+                    maxGreen = 1.0f
+                },
+                new SignalPhase
+                {
+                    phaseId = "P_TurnNS_B",
+                    allowedConnectors = new List<JunctionConnector> { connTurn },
+                    fixedGreenDuration = 0.5f,
+                    minGreen = 0.2f,
+                    maxGreen = 1.0f
+                }
+            };
+
+            PedestrianCrosswalk cw = CreateCrosswalk("NS");
+            cw.isSignalized = true;
+            cw.signalController = controller;
+            cw.crossingLength = 8.0f;
+
+            controller.ResetSignalState();
+            cw.UpdateSignalState(true);
+
+            Assert.AreEqual(SignalAspect.Green, controller.CurrentAspect);
+            Assert.AreEqual(SignalAspect.Green, connTurn.EffectiveAspect);
+            Assert.AreEqual(PedestrianSignalAspect.DontWalk, cw.CurrentAspect,
+                "Crosswalk must show Don't Walk while a conflicting car movement has green.");
+
+            // A waiting pedestrian still cannot step off the curb during the conflicting car green.
+            cw.RegisterWaitingPedestrian();
+            cw.UpdateSignalState(true);
+            Assert.AreEqual(PedestrianSignalAspect.DontWalk, cw.CurrentAspect,
+                "Waiting must not override a conflicting vehicle green.");
+            Assert.IsFalse(cw.CanPedestrianStartCrossingNow(),
+                "Pedestrian must not start crossing while cars have green.");
+            Assert.AreEqual(SignalAspect.Green, connTurn.EffectiveAspect,
+                "Car green must stay green while the crosswalk is red.");
+
+            // Advance through green -> amber -> all-red -> exclusive pedestrian phase.
+            for (int i = 0; i < 60 && !controller.PedestrianPhaseActive; i++)
+            {
+                controller.StepControl(0.05f, i * 0.05f, null);
+                cw.UpdateSignalState(true);
+            }
+
+            Assert.IsTrue(controller.PedestrianPhaseActive, "Waiting pedestrians should start an exclusive pedestrian phase.");
+            Assert.AreEqual(SignalAspect.Red, controller.CurrentAspect, "All vehicles must be red during the pedestrian phase.");
+            Assert.AreEqual(SignalAspect.Red, connTurn.EffectiveAspect);
+            Assert.AreEqual(SignalAspect.Red, connStraight.EffectiveAspect);
+            Assert.AreEqual(PedestrianSignalAspect.Walk, cw.CurrentAspect, "Crosswalk must show Walk during the pedestrian phase.");
+            Assert.IsTrue(cw.CanPedestrianStartCrossingNow(), "Pedestrian should be allowed to start on Walk.");
+
+            // Pedestrian steps into the crosswalk; the walk window ends but the person is still inside.
+            cw.UnregisterWaitingPedestrian();
+            cw.NotifyPedestrianEntered();
+            for (int i = 0; i < 20; i++)
+            {
+                controller.StepControl(0.05f, 3.0f + i * 0.05f, null);
+                cw.UpdateSignalState(true);
+            }
+
+            Assert.IsTrue(controller.PedestrianPhaseActive, "Controller must hold all-red until the crosswalk clears.");
+            Assert.AreEqual(SignalAspect.Red, controller.CurrentAspect);
+            Assert.AreEqual(SignalAspect.Red, connTurn.EffectiveAspect, "Conflicting car movement must stay red while a pedestrian is crossing.");
+            Assert.AreEqual(PedestrianSignalAspect.FlashingDontWalk, cw.CurrentAspect);
+            Assert.IsFalse(cw.CanPedestrianStartCrossingNow(), "No new pedestrian may start after the walk window closes.");
+
+            // Pedestrian exits; next car green is released and the crosswalk returns to Don't Walk.
+            cw.NotifyPedestrianExited();
+            cw.UpdateSignalState(true);
+            controller.StepControl(0.05f, 4.0f, null);
+            cw.UpdateSignalState(true);
+
+            Assert.IsFalse(controller.PedestrianPhaseActive, "Pedestrian phase should end after the crosswalk clears.");
+            Assert.AreEqual(SignalAspect.Green, controller.CurrentAspect, "Next vehicle green should be released after clearance.");
+            Assert.AreEqual(SignalAspect.Green, connTurn.EffectiveAspect);
+            Assert.AreEqual(PedestrianSignalAspect.DontWalk, cw.CurrentAspect,
+                "Crosswalk must return to Don't Walk when the next car green starts.");
         }
     }
 }

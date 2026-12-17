@@ -280,7 +280,7 @@ namespace SmartCityTraffic.TrafficAI
                 // Register as waiting near the crosswalk curb so the actuated signal detects us
                 SetWaitingCrosswalk(crosswalk);
 
-                bool lightIsGreen = crosswalk.CurrentAspect == PedestrianSignalAspect.Walk;
+                bool lightIsGreen = crosswalk.CanPedestrianStartCrossingNow();
                 bool roadIsSafe = lightIsGreen && crosswalk.IsSafeToStepIntoCrosswalk();
 
                 if (!roadIsSafe)

@@ -5,6 +5,13 @@ using SmartCityTraffic.RoadNetwork;
 
 namespace SmartCityTraffic.Signals
 {
+    public interface IPedestrianSignalClient
+    {
+        bool HasWaitingPedestrians { get; }
+        bool HasActiveCrossing { get; }
+        bool ConflictsWithPhase(SignalPhase phase);
+    }
+
     [DisallowMultipleComponent]
     public class SignalController : MonoBehaviour
     {
@@ -12,6 +19,9 @@ namespace SmartCityTraffic.Signals
         public const float DefaultMaxGreen = 28.0f;
         public const float DefaultAmberDuration = 2.5f;
         public const float DefaultAllRedDuration = 1.2f;
+        public const float DefaultPedestrianWalkWindow = 2.5f;
+        public const float DefaultPedestrianMinimumPhase = 0.5f;
+        public const float DefaultPedestrianPhaseMinInterval = 30.0f;
 
         [Header("Junction & Phase Plan")]
         public IntersectionNode intersectionNode;
@@ -20,6 +30,8 @@ namespace SmartCityTraffic.Signals
         [Header("Safety Timings (Seconds)")]
         public float amberDuration = DefaultAmberDuration;
         public float allRedDuration = DefaultAllRedDuration;
+        public float pedestrianWalkWindowSeconds = DefaultPedestrianWalkWindow;
+        public float pedestrianPhaseMinIntervalSeconds = DefaultPedestrianPhaseMinInterval;
 
         [Header("Execution Mode")]
         [SerializeField] private bool drivenExternally;
@@ -38,6 +50,12 @@ namespace SmartCityTraffic.Signals
         private float[] _lastPhaseScores = Array.Empty<float>();
         private readonly List<NeighborMessage> _latestIncomingMessages = new List<NeighborMessage>(8);
         private readonly List<NeighborMessage> _latestOutgoingMessages = new List<NeighborMessage>(8);
+        private readonly List<IPedestrianSignalClient> _pedestrianClients = new List<IPedestrianSignalClient>(16);
+        private bool _pedestrianPhaseActive;
+        private bool _pedestrianPhaseServedForPending;
+        private float _pedestrianPhaseElapsed;
+        private float _pedestrianWalkElapsed;
+        private float _pedestrianPhaseCooldownRemaining;
 
         public bool DrivenExternally
         {
@@ -61,6 +79,12 @@ namespace SmartCityTraffic.Signals
             phases != null && activePhaseIndex >= 0 && activePhaseIndex < phases.Count
                 ? phases[activePhaseIndex]
                 : null;
+
+        public bool PedestrianPhaseActive => _pedestrianPhaseActive;
+
+        public bool PedestrianWalkPermitted =>
+            _pedestrianPhaseActive &&
+            _pedestrianPhaseElapsed <= GetEffectivePedestrianWalkWindow() + 1e-5f;
 
         private void Awake()
         {
@@ -105,12 +129,33 @@ namespace SmartCityTraffic.Signals
             }
         }
 
+        public void RegisterPedestrianClient(IPedestrianSignalClient client)
+        {
+            if (client != null && !_pedestrianClients.Contains(client))
+            {
+                _pedestrianClients.Add(client);
+            }
+        }
+
+        public void UnregisterPedestrianClient(IPedestrianSignalClient client)
+        {
+            if (client != null)
+            {
+                _pedestrianClients.Remove(client);
+            }
+        }
+
         public void ResetSignalState()
         {
             activePhaseIndex = 0;
             pendingPhaseIndex = 0;
             currentAspect = SignalAspect.Green;
             phaseElapsed = 0f;
+            _pedestrianPhaseActive = false;
+            _pedestrianPhaseServedForPending = false;
+            _pedestrianPhaseElapsed = 0f;
+            _pedestrianWalkElapsed = 0f;
+            _pedestrianPhaseCooldownRemaining = 0f;
             lastActiveScore = 0f;
             lastIsExtending = false;
             lastRemainingOrTargetSeconds = phases != null && phases.Count > 0 ? phases[0].fixedGreenDuration : 0f;
@@ -139,6 +184,11 @@ namespace SmartCityTraffic.Signals
             }
 
             float stepDt = Mathf.Max(0f, dt);
+
+            if (!_pedestrianPhaseActive && _pedestrianPhaseCooldownRemaining > 0f)
+            {
+                _pedestrianPhaseCooldownRemaining = Mathf.Max(0f, _pedestrianPhaseCooldownRemaining - stepDt);
+            }
 
             if (!drivenExternally && intersectionNode != null && stepDt > 0f)
             {
@@ -211,6 +261,10 @@ namespace SmartCityTraffic.Signals
                     pendingPhaseIndex = targetIndex;
                     currentAspect = SignalAspect.Amber;
                     phaseElapsed = 0f;
+                    _pedestrianPhaseActive = false;
+                    _pedestrianPhaseServedForPending = false;
+                    _pedestrianPhaseElapsed = 0f;
+                    _pedestrianWalkElapsed = 0f;
                     lastIsExtending = false;
                     lastRemainingOrTargetSeconds = Mathf.Max(0.1f, amberDuration);
                 }
@@ -240,6 +294,10 @@ namespace SmartCityTraffic.Signals
                     lastRemainingOrTargetSeconds = Mathf.Max(0.1f, allRedDuration);
                 }
             }
+            else if (_pedestrianPhaseActive)
+            {
+                StepPedestrianPhase(stepDt);
+            }
             else // SignalAspect.Red (All-Red clearance interval)
             {
                 phaseElapsed += stepDt;
@@ -249,18 +307,24 @@ namespace SmartCityTraffic.Signals
 
                 if (phaseElapsed >= effectiveAllRed - 1e-5f)
                 {
-                    activePhaseIndex = (pendingPhaseIndex >= 0 && pendingPhaseIndex < phases.Count)
-                        ? pendingPhaseIndex
-                        : (activePhaseIndex + 1) % phases.Count;
-                    currentAspect = SignalAspect.Green;
-                    phaseElapsed = 0f;
+                    SignalPhase targetPhase = GetPendingPhase();
+                    bool pedestrianDemand = HasWaitingPedestrians() || HasActivePedestrians();
 
-                    SignalPhase nextPhase = phases[activePhaseIndex];
-                    float nextMin = Mathf.Max(0.1f, nextPhase.minGreen);
-                    float nextMax = Mathf.Max(nextMin, nextPhase.maxGreen);
-                    lastRemainingOrTargetSeconds = _controller != null && _controller.Mode == ControlMode.FixedTime
-                        ? Mathf.Clamp(nextPhase.fixedGreenDuration, nextMin, nextMax)
-                        : nextMax;
+                    if (!_pedestrianPhaseServedForPending && pedestrianDemand && _pedestrianPhaseCooldownRemaining <= 1e-5f)
+                    {
+                        BeginPedestrianPhase();
+                    }
+                    else if (HasConflictingActivePedestrians(targetPhase))
+                    {
+                        // Never release the next vehicle phase while someone is still in its crosswalk.
+                        phaseElapsed = effectiveAllRed;
+                        lastRemainingOrTargetSeconds = 0.1f;
+                        lastDecisionReason = "Holding all-red for crossing pedestrians";
+                    }
+                    else
+                    {
+                        AdvanceToPendingGreen();
+                    }
                 }
             }
 
@@ -396,6 +460,127 @@ namespace SmartCityTraffic.Signals
                     _latestIncomingMessages.Add(source[i]);
                 }
             }
+        }
+
+        private float GetEffectivePedestrianWalkWindow()
+        {
+            return Mathf.Max(0.1f, pedestrianWalkWindowSeconds);
+        }
+
+        private SignalPhase GetPendingPhase()
+        {
+            if (phases == null || phases.Count == 0)
+            {
+                return null;
+            }
+
+            int index = (pendingPhaseIndex >= 0 && pendingPhaseIndex < phases.Count)
+                ? pendingPhaseIndex
+                : (activePhaseIndex + 1) % phases.Count;
+            return phases[index];
+        }
+
+        private void BeginPedestrianPhase()
+        {
+            _pedestrianPhaseActive = true;
+            _pedestrianPhaseServedForPending = true;
+            _pedestrianPhaseElapsed = 0f;
+            _pedestrianWalkElapsed = 0f;
+            _pedestrianPhaseCooldownRemaining = Mathf.Max(0f, pedestrianPhaseMinIntervalSeconds);
+            phaseElapsed = 0f;
+            lastIsExtending = false;
+            lastRemainingOrTargetSeconds = GetEffectivePedestrianWalkWindow();
+            lastDecisionReason = "Pedestrian walk phase (all vehicles red)";
+        }
+
+        private void StepPedestrianPhase(float stepDt)
+        {
+            _pedestrianPhaseElapsed += stepDt;
+            _pedestrianWalkElapsed += stepDt;
+            lastIsExtending = false;
+
+            float walkWindow = GetEffectivePedestrianWalkWindow();
+            bool walkWindowOpen = _pedestrianPhaseElapsed < walkWindow - 1e-5f;
+            bool hasActive = HasActivePedestrians();
+            bool hasWaiting = HasWaitingPedestrians();
+            float minPhase = Mathf.Max(0.1f, DefaultPedestrianMinimumPhase);
+
+            if (_pedestrianPhaseElapsed >= minPhase - 1e-5f &&
+                ((!walkWindowOpen && !hasActive) || (!hasWaiting && !hasActive)))
+            {
+                AdvanceToPendingGreen();
+                return;
+            }
+
+            lastRemainingOrTargetSeconds = walkWindowOpen
+                ? Mathf.Max(0f, walkWindow - _pedestrianPhaseElapsed)
+                : 0.1f;
+            lastDecisionReason = walkWindowOpen
+                ? $"Pedestrian walk phase ({Mathf.Max(0f, walkWindow - _pedestrianPhaseElapsed):F1}s left)"
+                : "Pedestrian clearance (all vehicles red)";
+        }
+
+        private void AdvanceToPendingGreen()
+        {
+            activePhaseIndex = (pendingPhaseIndex >= 0 && pendingPhaseIndex < phases.Count)
+                ? pendingPhaseIndex
+                : (activePhaseIndex + 1) % phases.Count;
+            currentAspect = SignalAspect.Green;
+            phaseElapsed = 0f;
+            _pedestrianPhaseActive = false;
+            _pedestrianPhaseServedForPending = false;
+            _pedestrianPhaseElapsed = 0f;
+            _pedestrianWalkElapsed = 0f;
+
+            SignalPhase nextPhase = phases[activePhaseIndex];
+            float nextMin = Mathf.Max(0.1f, nextPhase.minGreen);
+            float nextMax = Mathf.Max(nextMin, nextPhase.maxGreen);
+            lastRemainingOrTargetSeconds = _controller != null && _controller.Mode == ControlMode.FixedTime
+                ? Mathf.Clamp(nextPhase.fixedGreenDuration, nextMin, nextMax)
+                : nextMax;
+            lastDecisionReason = "Vehicle green after pedestrian clearance";
+        }
+
+        private bool HasWaitingPedestrians()
+        {
+            for (int i = 0; i < _pedestrianClients.Count; i++)
+            {
+                IPedestrianSignalClient client = _pedestrianClients[i];
+                if (client != null && client.HasWaitingPedestrians)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool HasActivePedestrians()
+        {
+            for (int i = 0; i < _pedestrianClients.Count; i++)
+            {
+                IPedestrianSignalClient client = _pedestrianClients[i];
+                if (client != null && client.HasActiveCrossing)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private bool HasConflictingActivePedestrians(SignalPhase targetPhase)
+        {
+            for (int i = 0; i < _pedestrianClients.Count; i++)
+            {
+                IPedestrianSignalClient client = _pedestrianClients[i];
+                if (client != null && client.HasActiveCrossing && client.ConflictsWithPhase(targetPhase))
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         private void EnsureScoreBufferCapacity()
