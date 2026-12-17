@@ -751,5 +751,76 @@ namespace SmartCityTraffic.Tests.EditMode
                 PedestrianCrosswalk.ClearStaticRegistries();
             }
         }
+
+        [Test]
+        public void Crosswalk_OpposingEightPedestrianCrowd_NeverLocksInMiddleOfZebra()
+        {
+            PedestrianAgent.ClearStaticRegistries();
+            PedestrianCrosswalk.ClearStaticRegistries();
+            try
+            {
+                GameObject netGo = new GameObject("OpposingCrosswalkNet");
+                netGo.transform.SetParent(_root.transform, false);
+                PedestrianNetwork net = netGo.AddComponent<PedestrianNetwork>();
+
+                int leftNode = net.AddNode(new Vector3(-5.0f, 0.14f, 0f), isPoi: true, poiLabel: "WestCurb");
+                int rightNode = net.AddNode(new Vector3(5.0f, 0.14f, 0f), isPoi: true, poiLabel: "EastCurb");
+
+                GameObject cwGo = new GameObject("OpposingCrosswalk");
+                cwGo.transform.SetParent(netGo.transform, false);
+                PedestrianCrosswalk cw = cwGo.AddComponent<PedestrianCrosswalk>();
+                cw.isSignalized = false;
+                cw.curbPointA = net.nodes[leftNode].position;
+                cw.curbPointB = net.nodes[rightNode].position;
+                cw.center = Vector3.zero;
+                cw.crossingLength = 10.0f;
+                cw.crosswalkWidth = 2.4f;
+                net.crosswalks.Add(cw);
+                net.AddEdge(leftNode, rightNode, isCrosswalk: true, crosswalkIndex: 0);
+                net.BuildEdgeLookup();
+
+                List<PedestrianAgent> peds = new List<PedestrianAgent>(8);
+                bool[] crossed = new bool[8];
+                for (int i = 0; i < 8; i++)
+                {
+                    bool fromLeft = i < 4;
+                    GameObject pGo = new GameObject($"CrossPed_{i}");
+                    pGo.transform.SetParent(netGo.transform, false);
+                    PedestrianAgent pa = pGo.AddComponent<PedestrianAgent>();
+                    pa.Initialize(i + 1, net, fromLeft ? leftNode : rightNode, 500 + i);
+                    peds.Add(pa);
+                }
+
+                // Step 16 seconds: every pedestrian in the opposing 4-vs-4 crowd must reach the opposite curb
+                for (int step = 0; step < 800; step++)
+                {
+                    cw.UpdateSignalState(forceVisuals: false);
+                    for (int i = 0; i < peds.Count; i++)
+                    {
+                        peds[i].StepAgent(0.02f);
+                        bool fromLeft = i < 4;
+                        float x = peds[i].transform.position.x;
+                        if ((fromLeft && x >= 3.8f) || (!fromLeft && x <= -3.8f))
+                        {
+                            crossed[i] = true;
+                        }
+                    }
+                }
+
+                int finishedCount = 0;
+                for (int i = 0; i < crossed.Length; i++)
+                {
+                    if (crossed[i]) finishedCount++;
+                }
+
+                Assert.AreEqual(8, finishedCount,
+                    $"Opposing 4-vs-4 crosswalk crowd deadlocked: only {finishedCount}/8 reached the opposite curb.");
+            }
+            finally
+            {
+                PedestrianAgent.ClearStaticRegistries();
+                PedestrianCrosswalk.ClearStaticRegistries();
+            }
+        }
     }
 }

@@ -31,7 +31,8 @@ namespace SmartCityTraffic.TrafficAI
         private const float PedRepulsionRangeB = 0.42f;
         private const float PersonalRadius = 0.38f;
         private const float HardSeparationDist = 0.80f;
-        private const float UnstuckHardSeparationDist = 0.52f;
+        private const float CrossingHardSeparationDist = 0.44f;
+        private const float UnstuckHardSeparationDist = 0.42f;
         private const float MaxSocialAccel = 8.0f;
         private const float MaxSidewalkLateralDev = 0.68f;
 
@@ -87,7 +88,7 @@ namespace SmartCityTraffic.TrafficAI
         private float _moodDecayTimerSeconds;
         private float _stuckTimer;
         private float _unstuckBoostTimer;
-        private Vector3 _lastProgressPos;
+        private float _bestDistToTarget = float.PositiveInfinity;
 
         public static IReadOnlyList<PedestrianAgent> ActivePedestrians => AllActivePedestrians;
         public PedestrianMood CurrentMood => _currentMood;
@@ -161,6 +162,7 @@ namespace SmartCityTraffic.TrafficAI
             _moodDecayTimerSeconds = 0f;
             _stuckTimer = 0f;
             _unstuckBoostTimer = 0f;
+            _bestDistToTarget = float.PositiveInfinity;
             SetMood(PedestrianMood.Neutral, force: true);
 
             ApplyRandomShirtColor(id);
@@ -172,7 +174,6 @@ namespace SmartCityTraffic.TrafficAI
                 startPos.z += ((float)_rng.NextDouble() - 0.5f) * 0.35f;
                 transform.position = startPos;
             }
-            _lastProgressPos = transform.position;
 
             _dwellTimer = (float)_rng.NextDouble() * 1.5f;
             PickNextDestination();
@@ -453,9 +454,11 @@ namespace SmartCityTraffic.TrafficAI
 
             _isWaitingAtSignal = false;
 
-            // 3. Target waypoint with small sidewalk lateral offset (tighter inside crosswalks)
-            float offsetScale = _isCrossing ? 0.50f : 0.70f;
-            Vector3 targetPos = toPos + segRight * (_lateralOffset * offsetScale);
+            // 3. Target waypoint: split opposing crosswalk streams into two directional lanes (keep-left)
+            // so opposing walkers pass side-by-side (~1.16 m apart) instead of colliding head-on in the zebra.
+            Vector3 targetPos = _isCrossing
+                ? toPos + segRight * (-0.58f + _lateralOffset * 0.25f)
+                : toPos + segRight * (_lateralOffset * 0.70f);
             float targetY = _isCrossing ? 0.02f : toPos.y;
 
             Vector3 pos = transform.position;
@@ -463,13 +466,13 @@ namespace SmartCityTraffic.TrafficAI
             toTarget.y = 0f;
             float distToTarget = toTarget.magnitude;
 
-            float arrivalThreshold = _isCrossing ? 0.35f : 0.45f;
+            float arrivalThreshold = 0.45f;
             if (distToTarget <= arrivalThreshold)
             {
                 _currentNodeId = toNodeId;
                 _pathStepIndex++;
                 _stuckTimer = 0f;
-                _lastProgressPos = pos;
+                _bestDistToTarget = float.PositiveInfinity;
 
                 if (_isCrossing)
                 {
@@ -499,26 +502,28 @@ namespace SmartCityTraffic.TrafficAI
                 return;
             }
 
-            // Lightweight stuck-progress detector so sidewalk or crosswalk crowds never lock/oscillate
+            // Forward-progress stuck detector (immune to lateral/back-and-forth jitter)
             if (_unstuckBoostTimer > 0f)
             {
                 _unstuckBoostTimer = Mathf.Max(0f, _unstuckBoostTimer - dt);
             }
-            Vector3 progressDelta = pos - _lastProgressPos;
-            progressDelta.y = 0f;
-            if (progressDelta.sqrMagnitude >= 0.25f * 0.25f)
+            if (distToTarget <= _bestDistToTarget - 0.25f)
             {
-                _lastProgressPos = pos;
+                _bestDistToTarget = distToTarget;
                 _stuckTimer = 0f;
             }
             else
             {
-                _stuckTimer += dt;
-                if (_stuckTimer >= 1.2f)
+                if (float.IsPositiveInfinity(_bestDistToTarget))
                 {
-                    _unstuckBoostTimer = 1.6f;
+                    _bestDistToTarget = distToTarget;
+                }
+                _stuckTimer += dt;
+                if (_stuckTimer >= 0.9f)
+                {
+                    _unstuckBoostTimer = 2.0f;
                     _stuckTimer = 0f;
-                    _lastProgressPos = pos;
+                    _bestDistToTarget = distToTarget;
                 }
             }
             bool isUnsticking = _unstuckBoostTimer > 0f;
@@ -531,7 +536,7 @@ namespace SmartCityTraffic.TrafficAI
             }
             else if (isUnsticking)
             {
-                speedBoost = 1.15f;
+                speedBoost = 1.20f;
             }
 
             float vDesired = _baseDesiredSpeed * speedBoost;
@@ -541,11 +546,20 @@ namespace SmartCityTraffic.TrafficAI
             Vector3 drivingForce = (eDir * vDesired - _velocity) / RelaxationTimeTau;
 
             // Repulsive + predictive sidestepping pedestrian-pedestrian social force
-            float pedRepulsionScale = isUnsticking ? 0.20f : 1.0f;
-            Vector3 socialForce = ComputePedestrianRepulsion(pos, eDir) * pedRepulsionScale;
+            float pedRepulsionScale = isUnsticking ? 0.15f : (_isCrossing ? 0.55f : 1.0f);
+            Vector3 pedSocialForce = ComputePedestrianRepulsion(pos, eDir) * pedRepulsionScale;
+            if (_isCrossing)
+            {
+                // Inside a crosswalk, pedestrian repulsion may only nudge laterally—never push walkers backwards!
+                float pedBack = Vector3.Dot(pedSocialForce, eDir);
+                if (pedBack < 0f)
+                {
+                    pedSocialForce -= eDir * pedBack;
+                }
+            }
 
             // Always steer cleanly around any vehicle (stopped or moving) near the walkway or crosswalk
-            socialForce += ComputeVehicleAvoidance(pos, eDir);
+            Vector3 socialForce = pedSocialForce + ComputeVehicleAvoidance(pos, eDir);
 
             Vector3 totalAccel = drivingForce + socialForce;
             totalAccel.y = 0f;
@@ -683,7 +697,9 @@ namespace SmartCityTraffic.TrafficAI
             Vector3 myPos = transform.position;
             Vector3 correction = Vector3.zero;
             int overlaps = 0;
-            float sepDist = _unstuckBoostTimer > 0f ? UnstuckHardSeparationDist : HardSeparationDist;
+            float sepDist = _unstuckBoostTimer > 0f
+                ? UnstuckHardSeparationDist
+                : (_isCrossing ? CrossingHardSeparationDist : HardSeparationDist);
             float sepDistSq = sepDist * sepDist;
 
             for (int i = 0; i < AllActivePedestrians.Count; i++)
@@ -722,6 +738,16 @@ namespace SmartCityTraffic.TrafficAI
             if (overlaps == 0)
             {
                 return;
+            }
+
+            if (_isCrossing)
+            {
+                // Never let hard crowd separation push a crossing pedestrian backwards into the road
+                float backCorr = Vector3.Dot(correction, segDir);
+                if (backCorr < 0f)
+                {
+                    correction -= segDir * backCorr;
+                }
             }
 
             if (correction.sqrMagnitude > 0.35f * 0.35f)
