@@ -408,5 +408,114 @@ namespace SmartCityTraffic.Tests.EditMode
                 }
             }
         }
+
+        [Test]
+        public void TrafficSpawner_PeakHourMaxSpawnRate_NeverOverlapsVehiclesAtEntryGate()
+        {
+            VehicleAgent.ClearStaticRegistries();
+            try
+            {
+                GameObject spawnerGo = new GameObject("PeakSpawner");
+                spawnerGo.transform.SetParent(_root.transform, false);
+                TrafficSpawner spawner = spawnerGo.AddComponent<TrafficSpawner>();
+                spawner.roadGraph = _graph;
+                spawner.DrivenExternally = true;
+                spawner.spawnRatePerMinute = 180.0f;
+                spawner.rushHourActive = true;
+                spawner.maxActiveVehicles = 92;
+                spawner.SetSeed(99);
+
+                for (int s = 0; s < 1200; s++)
+                {
+                    spawner.StepSpawner(0.1f);
+                }
+
+                Assert.Greater(VehicleAgent.ActiveAgents.Count, 0, "Peak-hour spawner should spawn vehicles.");
+                Assert.LessOrEqual(VehicleAgent.ActiveAgents.Count, spawner.maxActiveVehicles,
+                    "Active vehicles must never exceed anti-gridlock cap.");
+
+                for (int g = 0; g < _graph.gates.Count; g++)
+                {
+                    BoundaryGate gate = _graph.gates[g];
+                    if (gate == null || !gate.isSpawner || gate.outgoingSpawnerLanes == null) continue;
+                    for (int l = 0; l < gate.outgoingSpawnerLanes.Count; l++)
+                    {
+                        LaneSegment lane = gate.outgoingSpawnerLanes[l];
+                        for (int i = 0; i < lane.Vehicles.Count; i++)
+                        {
+                            for (int j = i + 1; j < lane.Vehicles.Count; j++)
+                            {
+                                IRoadVehicle a = lane.Vehicles[i];
+                                IRoadVehicle b = lane.Vehicles[j];
+                                float centerGap = Mathf.Abs(a.DistanceAlongLane - b.DistanceAlongLane);
+                                float minCenterGap = (a.Length + b.Length) * 0.5f;
+                                Assert.Greater(centerGap, minCenterGap,
+                                    $"Peak-hour spawn overlap on {lane.laneId}: gap {centerGap:F2}m <= {minCenterGap:F2}m.");
+                            }
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                VehicleAgent.ClearStaticRegistries();
+            }
+        }
+
+        [Test]
+        public void PedestrianBuildingDoorway_EntersIndoorsDuringDwell_AndExitsBackToSidewalk()
+        {
+            PedestrianAgent.ClearStaticRegistries();
+            try
+            {
+                GameObject netGo = new GameObject("BuildingDoorNet");
+                netGo.transform.SetParent(_root.transform, false);
+                PedestrianNetwork net = netGo.AddComponent<PedestrianNetwork>();
+                int sw0 = net.AddNode(new Vector3(0f, 0.14f, 0f), isPoi: false);
+                int door = net.AddNode(
+                    new Vector3(0f, 0.05f, 4.0f),
+                    isPoi: true,
+                    poiLabel: "TestShop",
+                    isBuildingDoorway: true,
+                    doorwayOutwardDir: new Vector3(0f, 0f, -1f));
+                net.AddEdge(sw0, door, false);
+                net.BuildEdgeLookup();
+
+                GameObject pedGo = new GameObject("DoorPed");
+                pedGo.transform.SetParent(_root.transform, false);
+                GameObject body = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                body.transform.SetParent(pedGo.transform, false);
+                PedestrianAgent ped = pedGo.AddComponent<PedestrianAgent>();
+                ped.Initialize(1, net, sw0, 77);
+
+                bool enteredIndoors = false;
+                bool exitedBackOutdoors = false;
+
+                for (int s = 0; s < 1200; s++)
+                {
+                    ped.StepAgent(0.02f);
+                    if (ped.IsIndoors)
+                    {
+                        enteredIndoors = true;
+                        Assert.IsFalse(body.GetComponent<Renderer>().enabled,
+                            "Pedestrian renderer should be hidden while indoors.");
+                    }
+                    else if (enteredIndoors)
+                    {
+                        exitedBackOutdoors = true;
+                        Assert.IsTrue(body.GetComponent<Renderer>().enabled,
+                            "Pedestrian renderer must re-enable upon exiting the building.");
+                        break;
+                    }
+                }
+
+                Assert.IsTrue(enteredIndoors, "Pedestrian should walk into the building doorway and enter indoors.");
+                Assert.IsTrue(exitedBackOutdoors, "Pedestrian should exit the building back outdoors after dwelling.");
+            }
+            finally
+            {
+                PedestrianAgent.ClearStaticRegistries();
+            }
+        }
     }
 }

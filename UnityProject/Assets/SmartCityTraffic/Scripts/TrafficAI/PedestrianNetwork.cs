@@ -10,6 +10,8 @@ namespace SmartCityTraffic.TrafficAI
         public int id;
         public Vector3 position;
         public bool isPoi;
+        public bool isBuildingDoorway;
+        public Vector3 doorwayOutwardDir;
         public string poiLabel;
         public List<int> neighborNodeIds = new List<int>();
     }
@@ -59,7 +61,12 @@ namespace SmartCityTraffic.TrafficAI
             }
         }
 
-        public int AddNode(Vector3 position, bool isPoi = false, string poiLabel = "")
+        public int AddNode(
+            Vector3 position,
+            bool isPoi = false,
+            string poiLabel = "",
+            bool isBuildingDoorway = false,
+            Vector3 doorwayOutwardDir = default)
         {
             int id = nodes.Count;
             nodes.Add(new PedestrianNode
@@ -67,6 +74,8 @@ namespace SmartCityTraffic.TrafficAI
                 id = id,
                 position = position,
                 isPoi = isPoi,
+                isBuildingDoorway = isBuildingDoorway,
+                doorwayOutwardDir = doorwayOutwardDir,
                 poiLabel = poiLabel ?? string.Empty
             });
 

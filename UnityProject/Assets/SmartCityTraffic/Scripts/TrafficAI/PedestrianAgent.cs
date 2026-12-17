@@ -73,6 +73,8 @@ namespace SmartCityTraffic.TrafficAI
 
         private bool _isCrossing;
         private bool _isWaitingAtSignal;
+        private bool _isIndoors;
+        private Renderer[] _allRenderers;
         private PedestrianCrosswalk _activeCrosswalk;
         private PedestrianCrosswalk _waitingCrosswalk;
         private MaterialPropertyBlock _mpb;
@@ -85,6 +87,7 @@ namespace SmartCityTraffic.TrafficAI
         public int PedestrianId => _pedestrianId;
         public bool IsCrossing => _isCrossing;
         public bool IsWaitingAtSignal => _isWaitingAtSignal;
+        public bool IsIndoors => _isIndoors;
         public Vector3 Velocity => _velocity;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
@@ -137,6 +140,9 @@ namespace SmartCityTraffic.TrafficAI
             _velocity = Vector3.zero;
             _isCrossing = false;
             _isWaitingAtSignal = false;
+            _isIndoors = false;
+            _allRenderers = GetComponentsInChildren<Renderer>(true);
+            SetVisualsVisible(true);
             _activeCrosswalk = null;
             _waitingCrosswalk = null;
             _currentCrossingWaitSeconds = 0f;
@@ -232,18 +238,38 @@ namespace SmartCityTraffic.TrafficAI
                 }
             }
 
-            // 1. Dwell at POI or destination before choosing next trip
+            // 1. Dwell at POI or inside building before choosing next trip
             if (_dwellTimer > 0f)
             {
                 ClearWaitingCrosswalk();
                 _dwellTimer -= dt;
                 _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 4.0f * dt);
-                ResolveHardPedestrianOverlap(false, transform.position, Vector3.forward, Vector3.right, 0f);
-                ResolveHardVehicleClearance();
-                UpdateStrideAnimation(dt);
-                if (_dwellTimer <= 0f && (_path.Count < 2 || _pathStepIndex >= _path.Count))
+                if (!_isIndoors)
                 {
-                    PickNextDestination();
+                    ResolveHardPedestrianOverlap(false, transform.position, Vector3.forward, Vector3.right, 0f);
+                    ResolveHardVehicleClearance();
+                    UpdateStrideAnimation(dt);
+                }
+                if (_dwellTimer <= 0f)
+                {
+                    if (_isIndoors)
+                    {
+                        _isIndoors = false;
+                        SetVisualsVisible(true);
+                        if (_currentNodeId >= 0 && _currentNodeId < _network.nodes.Count)
+                        {
+                            Vector3 outDir = _network.nodes[_currentNodeId].doorwayOutwardDir;
+                            outDir.y = 0f;
+                            if (outDir.sqrMagnitude > 1e-4f)
+                            {
+                                transform.rotation = Quaternion.LookRotation(outDir.normalized, Vector3.up);
+                            }
+                        }
+                    }
+                    if (_path.Count < 2 || _pathStepIndex >= _path.Count)
+                    {
+                        PickNextDestination();
+                    }
                 }
                 return;
             }
@@ -407,10 +433,20 @@ namespace SmartCityTraffic.TrafficAI
 
                 if (_pathStepIndex >= _path.Count)
                 {
-                    bool atPoi = _network.nodes[_currentNodeId].isPoi;
-                    _dwellTimer = atPoi
-                        ? 3.0f + (float)_rng.NextDouble() * 5.0f
-                        : 0.4f + (float)_rng.NextDouble() * 1.4f;
+                    PedestrianNode arrivedNode = _network.nodes[_currentNodeId];
+                    if (arrivedNode.isBuildingDoorway)
+                    {
+                        _isIndoors = true;
+                        _velocity = Vector3.zero;
+                        SetVisualsVisible(false);
+                        _dwellTimer = 4.5f + (float)_rng.NextDouble() * 5.0f;
+                    }
+                    else
+                    {
+                        _dwellTimer = arrivedNode.isPoi
+                            ? 3.0f + (float)_rng.NextDouble() * 5.0f
+                            : 0.4f + (float)_rng.NextDouble() * 1.4f;
+                    }
                     _path.Clear();
                     return;
                 }
@@ -488,7 +524,7 @@ namespace SmartCityTraffic.TrafficAI
             for (int i = 0; i < AllActivePedestrians.Count; i++)
             {
                 PedestrianAgent other = AllActivePedestrians[i];
-                if (other == null || other == this)
+                if (other == null || other == this || other._isIndoors)
                 {
                     continue;
                 }
@@ -567,7 +603,7 @@ namespace SmartCityTraffic.TrafficAI
             for (int i = 0; i < AllActivePedestrians.Count; i++)
             {
                 PedestrianAgent other = AllActivePedestrians[i];
-                if (other == null || other == this)
+                if (other == null || other == this || other._isIndoors)
                 {
                     continue;
                 }
@@ -861,6 +897,25 @@ namespace SmartCityTraffic.TrafficAI
             if (targetMat != null)
             {
                 faceRenderer.sharedMaterial = targetMat;
+            }
+        }
+
+        private void SetVisualsVisible(bool visible)
+        {
+            if (_allRenderers == null || _allRenderers.Length == 0)
+            {
+                _allRenderers = GetComponentsInChildren<Renderer>(true);
+            }
+            if (_allRenderers == null)
+            {
+                return;
+            }
+            for (int i = 0; i < _allRenderers.Length; i++)
+            {
+                if (_allRenderers[i] != null)
+                {
+                    _allRenderers[i].enabled = visible;
+                }
             }
         }
 

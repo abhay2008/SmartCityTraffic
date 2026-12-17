@@ -46,6 +46,7 @@ namespace SmartCityTraffic.Editor
         public Material pedestrianFaceHappy;
         public Material pedestrianFaceNeutral;
         public Material pedestrianFaceAngry;
+        public Material buildingFootpath;
 
         public GameObject compactCarPrefab;
         public GameObject sedanPrefab;
@@ -96,6 +97,7 @@ namespace SmartCityTraffic.Editor
             }
 
             Texture2D sidewalkTex = CreateOrUpdateSidewalkTexture(MaterialsFolder + "/Tex_SidewalkPaver.asset");
+            Texture2D buildingPathTex = CreateOrUpdateBuildingFootpathTexture(MaterialsFolder + "/Tex_BuildingFootpath.asset");
             Texture2D oneWayTex = CreateOrUpdateOneWaySignTexture(MaterialsFolder + "/Tex_Sign_OneWay.asset");
             Texture2D yieldTex = CreateOrUpdateYieldSignTexture(MaterialsFolder + "/Tex_Sign_Yield.asset");
             Texture2D pedFaceHappyTex = CreateOrUpdatePedestrianFaceTexture(MaterialsFolder + "/Tex_PedFace_Happy.asset", 0);
@@ -160,7 +162,8 @@ namespace SmartCityTraffic.Editor
                 pedestrianShirt = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Pedestrian_Shirt.mat", standardShader, Color.white, 0.18f, 0.0f),
                 pedestrianFaceHappy = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_PedFace_Happy.mat", standardShader, Color.white, 0.15f, 0.0f, pedFaceHappyTex),
                 pedestrianFaceNeutral = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_PedFace_Neutral.mat", standardShader, Color.white, 0.15f, 0.0f, pedFaceNeutralTex),
-                pedestrianFaceAngry = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_PedFace_Angry.mat", standardShader, Color.white, 0.15f, 0.0f, pedFaceAngryTex)
+                pedestrianFaceAngry = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_PedFace_Angry.mat", standardShader, Color.white, 0.15f, 0.0f, pedFaceAngryTex),
+                buildingFootpath = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Building_Footpath.mat", standardShader, Hex("#7B6E5D"), 0.06f, 0.0f, buildingPathTex)
             };
 
             bundle.compactCarPrefab = BuildVehiclePrefab(PrefabsFolder + "/CompactCar.prefab", VehicleArchetype.CompactCar, 3.8f, 1.75f, 1.45f, bundle);
@@ -251,51 +254,40 @@ namespace SmartCityTraffic.Editor
             return tex;
         }
 
-        private static Texture2D CreateOrUpdateOneWaySignTexture(string assetPath)
+        private static Texture2D CreateOrUpdateBuildingFootpathTexture(string assetPath)
         {
-            const int w = 128;
-            const int h = 64;
+            const int size = 128;
             Texture2D tex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
             bool isNew = tex == null;
             if (isNew)
             {
-                tex = new Texture2D(w, h, TextureFormat.RGBA32, true)
+                tex = new Texture2D(size, size, TextureFormat.RGBA32, true)
                 {
-                    name = "Tex_Sign_OneWay"
+                    name = "Tex_BuildingFootpath"
                 };
             }
-            else if (tex.width != w || tex.height != h)
+            else if (tex.width != size || tex.height != size)
             {
-                tex.Reinitialize(w, h);
+                tex.Reinitialize(size, size);
             }
 
             tex.filterMode = FilterMode.Bilinear;
-            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.anisoLevel = 4;
 
-            Color32 bg = new Color32(28, 34, 42, 255);
-            Color32 fg = new Color32(244, 246, 250, 255);
-            Color32 accent = new Color32(55, 195, 245, 255);
-            Color32[] pixels = new Color32[w * h];
-
-            for (int y = 0; y < h; y++)
+            // Subtle natural dark/light-brown packed earth & stone grain (blends softly with grass)
+            Color32[] pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
             {
-                for (int x = 0; x < w; x++)
+                for (int x = 0; x < size; x++)
                 {
-                    bool border = x < 4 || x >= w - 4 || y < 4 || y >= h - 4;
-                    bool innerBorder = x >= 6 && x < w - 6 && y >= 6 && y < h - 6 &&
-                                       (x < 8 || x >= w - 8 || y < 8 || y >= h - 8);
-                    Color32 c = border ? fg : (innerBorder ? accent : bg);
-
-                    // Arrow pointing right
-                    bool shaft = x >= 22 && x <= 78 && y >= 25 && y <= 38;
-                    int dx = x - 76;
-                    bool head = dx >= 0 && dx <= 30 && Mathf.Abs(y - 31.5f) <= (30 - dx) * 0.72f;
-                    if (shaft || head)
-                    {
-                        c = fg;
-                    }
-
-                    pixels[y * w + x] = c;
+                    int hash = ((x * 73856093) ^ (y * 19349663) ^ ((x >> 2) * 83492791) ^ ((y >> 2) * 297121507)) & 255;
+                    int fine = ((x * 29 + y * 53) ^ (hash >> 1)) & 15;
+                    int delta = ((hash & 31) - 16) / 2 + (fine - 8) / 2;
+                    byte r = (byte)Mathf.Clamp(186 + delta, 152, 212);
+                    byte g = (byte)Mathf.Clamp(168 + delta, 136, 196);
+                    byte b = (byte)Mathf.Clamp(144 + delta, 114, 172);
+                    pixels[y * size + x] = new Color32(r, g, b, 255);
                 }
             }
 
@@ -314,9 +306,154 @@ namespace SmartCityTraffic.Editor
             return tex;
         }
 
+        private static void DrawBitmapText(
+            Color32[] pixels,
+            int texW,
+            int texH,
+            string text,
+            int centerX,
+            int centerY,
+            int scale,
+            Color32 color)
+        {
+            if (string.IsNullOrEmpty(text) || scale <= 0)
+            {
+                return;
+            }
+
+            int charW = 5 * scale;
+            int charH = 7 * scale;
+            int spacing = scale;
+            int totalW = text.Length * charW + (text.Length - 1) * spacing;
+            int startX = centerX - totalW / 2;
+            int startY = centerY - charH / 2;
+
+            for (int i = 0; i < text.Length; i++)
+            {
+                string[] glyph = GetBitmapGlyph5x7(char.ToUpperInvariant(text[i]));
+                if (glyph == null)
+                {
+                    continue;
+                }
+
+                int gx = startX + i * (charW + spacing);
+                for (int row = 0; row < 7; row++)
+                {
+                    string line = glyph[row];
+                    int pyBase = startY + (6 - row) * scale;
+                    for (int col = 0; col < 5; col++)
+                    {
+                        if (line[col] != '#')
+                        {
+                            continue;
+                        }
+
+                        int pxBase = gx + col * scale;
+                        for (int dy = 0; dy < scale; dy++)
+                        {
+                            int py = pyBase + dy;
+                            if (py < 0 || py >= texH) continue;
+                            int rowOffset = py * texW;
+                            for (int dx = 0; dx < scale; dx++)
+                            {
+                                int px = pxBase + dx;
+                                if (px >= 0 && px < texW)
+                                {
+                                    pixels[rowOffset + px] = color;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        private static string[] GetBitmapGlyph5x7(char c)
+        {
+            switch (c)
+            {
+                case 'A': return new[] { ".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#" };
+                case 'E': return new[] { "#####", "#....", "#....", "####.", "#....", "#....", "#####" };
+                case 'G': return new[] { ".####", "#....", "#....", "#.###", "#...#", "#...#", ".####" };
+                case 'I': return new[] { "#####", "..#..", "..#..", "..#..", "..#..", "..#..", "#####" };
+                case 'N': return new[] { "#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#" };
+                case 'O': return new[] { ".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###." };
+                case 'V': return new[] { "#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.." };
+                case 'W': return new[] { "#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#" };
+                case 'Y': return new[] { "#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.." };
+                case ' ': return new[] { ".....", ".....", ".....", ".....", ".....", ".....", "....." };
+                default: return null;
+            }
+        }
+
+        private static Texture2D CreateOrUpdateOneWaySignTexture(string assetPath)
+        {
+            const int w = 256;
+            const int h = 128;
+            Texture2D tex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+            bool isNew = tex == null;
+            if (isNew)
+            {
+                tex = new Texture2D(w, h, TextureFormat.RGBA32, true)
+                {
+                    name = "Tex_Sign_OneWay"
+                };
+            }
+            else if (tex.width != w || tex.height != h)
+            {
+                tex.Reinitialize(w, h);
+            }
+
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Clamp;
+
+            Color32 bg = new Color32(22, 28, 36, 255);
+            Color32 fg = new Color32(246, 248, 252, 255);
+            Color32 accent = new Color32(48, 178, 232, 255);
+            Color32[] pixels = new Color32[w * h];
+
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    bool border = x < 6 || x >= w - 6 || y < 6 || y >= h - 6;
+                    bool innerBorder = x >= 10 && x < w - 10 && y >= 10 && y < h - 10 &&
+                                       (x < 13 || x >= w - 13 || y < 13 || y >= h - 13);
+                    Color32 c = border ? fg : (innerBorder ? accent : bg);
+
+                    // Crisp bold arrow in lower half pointing right
+                    bool shaft = x >= 34 && x <= 162 && y >= 30 && y <= 50;
+                    int dx = x - 158;
+                    bool head = dx >= 0 && dx <= 52 && Mathf.Abs(y - 40f) <= (52 - dx) * 0.62f;
+                    if (shaft || head)
+                    {
+                        c = fg;
+                    }
+
+                    pixels[y * w + x] = c;
+                }
+            }
+
+            DrawBitmapText(pixels, w, h, "ONE WAY", w / 2, 88, 4, fg);
+
+            tex.SetPixels32(pixels);
+            tex.Apply(true, false);
+
+            if (isNew)
+            {
+                AssetDatabase.CreateAsset(tex, assetPath);
+            }
+            else
+            {
+                EditorUtility.SetDirty(tex);
+            }
+
+            return tex;
+        }
+
         private static Texture2D CreateOrUpdateYieldSignTexture(string assetPath)
         {
-            const int size = 128;
+            const int size = 256;
             Texture2D tex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
             bool isNew = tex == null;
             if (isNew)
@@ -334,25 +471,29 @@ namespace SmartCityTraffic.Editor
             tex.filterMode = FilterMode.Bilinear;
             tex.wrapMode = TextureWrapMode.Clamp;
 
-            Color32 red = new Color32(215, 38, 38, 255);
-            Color32 white = new Color32(246, 246, 248, 255);
+            Color32 red = new Color32(214, 32, 32, 255);
+            Color32 white = new Color32(248, 248, 250, 255);
+            Color32 black = new Color32(20, 22, 26, 255);
             Color32[] pixels = new Color32[size * size];
 
             for (int y = 0; y < size; y++)
             {
                 for (int x = 0; x < size; x++)
                 {
-                    // Inverted triangle centered on X=64, bottom vertex at y=10, top edge at y=114
-                    float ny = (y - 10f) / 104f;
-                    float halfW = ny * 54f;
-                    bool inOuter = ny >= 0f && ny <= 1f && Mathf.Abs(x - 64f) <= halfW;
-                    float nyInner = (y - 26f) / 76f;
-                    float halfInner = nyInner * 38f;
-                    bool inInner = nyInner >= 0f && nyInner <= 1f && Mathf.Abs(x - 64f) <= halfInner;
+                    float ny = (y - 12f) / 232f;
+                    float halfW = ny * 116f;
+                    bool inOuter = ny >= 0f && ny <= 1f && Mathf.Abs(x - 128f) <= halfW;
+                    float nyInner = (y - 54f) / 164f;
+                    float halfInner = nyInner * 82f;
+                    bool inInner = nyInner >= 0f && nyInner <= 1f && Mathf.Abs(x - 128f) <= halfInner;
 
-                    pixels[y * size + x] = inInner ? white : (inOuter ? red : white);
+                    pixels[y * size + x] = inInner ? white : (inOuter ? red : red);
                 }
             }
+
+            // Bold Indian IRC:67 "GIVE WAY" lettering centered inside the white inner triangle
+            DrawBitmapText(pixels, size, size, "GIVE", 128, 186, 4, black);
+            DrawBitmapText(pixels, size, size, "WAY", 128, 146, 4, black);
 
             tex.SetPixels32(pixels);
             tex.Apply(true, false);
@@ -698,6 +839,80 @@ namespace SmartCityTraffic.Editor
             }
         }
 
+        private static Mesh GetOrCreateInvertedTriangleSignMesh()
+        {
+            string meshPath = MaterialsFolder + "/Mesh_Sign_YieldTriangle.asset";
+            Mesh mesh = AssetDatabase.LoadAssetAtPath<Mesh>(meshPath);
+            bool isNew = mesh == null;
+            if (isNew)
+            {
+                mesh = new Mesh { name = "Mesh_Sign_YieldTriangle" };
+            }
+            else
+            {
+                mesh.Clear();
+            }
+
+            const float hw = 0.48f;
+            const float topY = 0.44f;
+            const float botY = -0.44f;
+            const float hz = 0.02f;
+
+            Vector3 fTL = new Vector3(-hw, topY, -hz);
+            Vector3 fTR = new Vector3(hw, topY, -hz);
+            Vector3 fB  = new Vector3(0f, botY, -hz);
+            Vector3 bTL = new Vector3(-hw, topY, hz);
+            Vector3 bTR = new Vector3(hw, topY, hz);
+            Vector3 bB  = new Vector3(0f, botY, hz);
+
+            Vector2 uvTL = new Vector2(0.047f, 0.953f);
+            Vector2 uvTR = new Vector2(0.953f, 0.953f);
+            Vector2 uvB  = new Vector2(0.500f, 0.047f);
+            Vector2 uvEdge = new Vector2(0.05f, 0.95f);
+
+            Vector3[] verts =
+            {
+                fTL, fTR, fB,
+                bTR, bTL, bB,
+                fTL, bTL, bTR, fTR,
+                fTR, bTR, bB, fB,
+                fB, bB, bTL, fTL
+            };
+            Vector2[] uvs =
+            {
+                uvTL, uvTR, uvB,
+                uvTL, uvTR, uvB,
+                uvEdge, uvEdge, uvEdge, uvEdge,
+                uvEdge, uvEdge, uvEdge, uvEdge,
+                uvEdge, uvEdge, uvEdge, uvEdge
+            };
+            int[] tris =
+            {
+                0, 1, 2,
+                3, 4, 5,
+                6, 7, 8, 6, 8, 9,
+                10, 11, 12, 10, 12, 13,
+                14, 15, 16, 14, 16, 17
+            };
+
+            mesh.vertices = verts;
+            mesh.uv = uvs;
+            mesh.triangles = tris;
+            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
+
+            if (isNew)
+            {
+                AssetDatabase.CreateAsset(mesh, meshPath);
+            }
+            else
+            {
+                EditorUtility.SetDirty(mesh);
+            }
+
+            return mesh;
+        }
+
         private static GameObject BuildYieldSignPrefab(string prefabPath, SmartCityAssetBundle bundle)
         {
             GameObject root = new GameObject("RoadSign_Yield");
@@ -705,13 +920,20 @@ namespace SmartCityTraffic.Editor
             {
                 CreateVisualPrimitive("Post", PrimitiveType.Cylinder, root.transform,
                     new Vector3(0f, 1.30f, 0f), new Vector3(0.09f, 1.30f, 0.09f), bundle.streetFurniture);
-                CreateVisualPrimitive("SignPlate", PrimitiveType.Cube, root.transform,
-                    new Vector3(0f, 2.45f, 0f), new Vector3(0.88f, 0.88f, 0.05f), bundle.signYield, false);
+
+                GameObject plate = new GameObject("SignPlate");
+                plate.transform.SetParent(root.transform, false);
+                plate.transform.localPosition = new Vector3(0f, 2.48f, 0f);
+                MeshFilter mf = plate.AddComponent<MeshFilter>();
+                mf.sharedMesh = GetOrCreateInvertedTriangleSignMesh();
+                MeshRenderer mr = plate.AddComponent<MeshRenderer>();
+                mr.sharedMaterial = bundle.signYield;
+                mr.shadowCastingMode = ShadowCastingMode.Off;
 
                 return PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
             }
             finally
-                {
+            {
                 Object.DestroyImmediate(root);
             }
         }

@@ -22,7 +22,7 @@ namespace SmartCityTraffic.Editor
         public const string SceneAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity.unity";
         public const string MeshesAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity_Meshes.asset";
         private const string AutoRebuildVersionKey = "SmartCity_AutoRebuildVersion";
-        private const string CurrentLayoutVersion = "v16_smooth_flow_and_parking";
+        private const string CurrentLayoutVersion = "v17_signs_building_paths_peak_hardening";
 
         static SmartCitySceneRebuilder()
         {
@@ -672,10 +672,14 @@ namespace SmartCityTraffic.Editor
                 }
             }
 
-            // 3. Connect urban POIs (Parks, Shops, Towers, Sports Grounds) to the nearest sidewalk node
+            // 3. Connect urban POIs & Building Doorways with subtle muted brown footpaths
             Transform urbanBuildings = streetscapeRoot != null ? streetscapeRoot.Find("UrbanBuildings") : null;
             if (urbanBuildings != null)
             {
+                GameObject footpathsParent = new GameObject("BuildingFootpaths");
+                footpathsParent.transform.SetParent(pedestrianSystemGo.transform, false);
+                Material pathMat = assets.buildingFootpath != null ? assets.buildingFootpath : assets.sidewalk;
+
                 string[] poiContainers = { "ParksAndPlazas", "RetailShopsAndCafes", "TowersAndOffices", "SportsGrounds" };
                 for (int c = 0; c < poiContainers.Length; c++)
                 {
@@ -685,37 +689,98 @@ namespace SmartCityTraffic.Editor
                         continue;
                     }
 
+                    bool isEnterableBuilding = poiContainers[c] == "RetailShopsAndCafes" || poiContainers[c] == "TowersAndOffices";
+                    bool isOpenGround = poiContainers[c] == "ParksAndPlazas" || poiContainers[c] == "SportsGrounds";
+
                     for (int i = 0; i < container.childCount; i++)
                     {
                         Transform poi = container.GetChild(i);
                         Vector3 poiWorld = poi.position;
                         poiWorld.y = sidewalkY;
 
-                        // Pick the nearest sidewalk node whose connecting path does NOT cross any road or roundabout asphalt
                         int nearestSidewalkId = FindNearestRoadSafeSidewalkNode(pedNet, graph, poiWorld, 44.0f);
                         if (nearestSidewalkId < 0)
                         {
                             continue;
                         }
 
-                        // Place the POI node near the front edge facing the sidewalk (not inside solid building mesh)
                         Vector3 swPos = pedNet.nodes[nearestSidewalkId].position;
                         Vector3 towardSw = swPos - poiWorld;
                         towardSw.y = 0f;
                         float dist = towardSw.magnitude;
-                        bool isOpenGround = poiContainers[c] == "ParksAndPlazas" || poiContainers[c] == "SportsGrounds";
-                        float standOff = isOpenGround ? Mathf.Min(dist * 0.25f, 3.0f) : Mathf.Min(dist * 0.62f, 5.5f);
+                        Vector3 outwardDir = dist > 1e-4f ? towardSw / dist : Vector3.forward;
+
+                        float standOff;
+                        if (isEnterableBuilding)
+                        {
+                            Bounds b = new Bounds(poiWorld, Vector3.one * 4f);
+                            Renderer[] rends = poi.GetComponentsInChildren<Renderer>();
+                            if (rends != null && rends.Length > 0)
+                            {
+                                b = rends[0].bounds;
+                                for (int r = 1; r < rends.Length; r++)
+                                {
+                                    if (rends[r] != null) b.Encapsulate(rends[r].bounds);
+                                }
+                            }
+                            float halfExtentAlong = Mathf.Abs(outwardDir.x) * b.extents.x + Mathf.Abs(outwardDir.z) * b.extents.z;
+                            standOff = Mathf.Clamp(halfExtentAlong + 0.35f, 2.0f, Mathf.Max(2.0f, dist - 0.8f));
+                        }
+                        else
+                        {
+                            standOff = isOpenGround ? Mathf.Min(dist * 0.25f, 3.0f) : Mathf.Min(dist * 0.62f, 5.5f);
+                        }
+
                         Vector3 entrancePos = dist > 0.5f
-                            ? poiWorld + (towardSw / dist) * standOff
+                            ? poiWorld + outwardDir * standOff
                             : poiWorld;
-                        entrancePos.y = sidewalkY;
+                        entrancePos.y = isEnterableBuilding ? 0.05f : sidewalkY;
 
                         if (SegmentCrossesAnyRoad(graph, entrancePos, swPos))
                         {
                             continue;
                         }
 
-                        int poiNodeId = pedNet.AddNode(entrancePos, isPoi: true, poiLabel: poi.name);
+                        float pathLen = Vector3.Distance(
+                            new Vector3(swPos.x, 0f, swPos.z),
+                            new Vector3(entrancePos.x, 0f, entrancePos.z));
+                        if (pathLen >= 1.2f && pathMat != null)
+                        {
+                            Vector3 mid = (swPos + entrancePos) * 0.5f;
+                            mid.y = 0.032f;
+                            GameObject pathStrip = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                            pathStrip.name = $"Footpath_{poi.name}";
+                            pathStrip.transform.SetParent(footpathsParent.transform, false);
+                            pathStrip.transform.position = mid;
+                            pathStrip.transform.rotation = Quaternion.LookRotation(outwardDir, Vector3.up);
+                            pathStrip.transform.localScale = new Vector3(1.35f, 0.025f, pathLen + 0.35f);
+                            MaterialAndPrefabFactory.StripCollider(pathStrip);
+                            Renderer pr = pathStrip.GetComponent<Renderer>();
+                            pr.sharedMaterial = pathMat;
+                            pr.shadowCastingMode = ShadowCastingMode.Off;
+                            pr.receiveShadows = true;
+                        }
+
+                        if (isEnterableBuilding && assets.buildingTrim != null)
+                        {
+                            GameObject door = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                            door.name = $"Doorway_{poi.name}";
+                            door.transform.SetParent(footpathsParent.transform, false);
+                            door.transform.position = new Vector3(entrancePos.x, 1.05f, entrancePos.z) - outwardDir * 0.25f;
+                            door.transform.rotation = Quaternion.LookRotation(outwardDir, Vector3.up);
+                            door.transform.localScale = new Vector3(1.30f, 2.10f, 0.22f);
+                            MaterialAndPrefabFactory.StripCollider(door);
+                            Renderer dr = door.GetComponent<Renderer>();
+                            dr.sharedMaterial = assets.buildingTrim;
+                            dr.shadowCastingMode = ShadowCastingMode.Off;
+                        }
+
+                        int poiNodeId = pedNet.AddNode(
+                            entrancePos,
+                            isPoi: true,
+                            poiLabel: poi.name,
+                            isBuildingDoorway: isEnterableBuilding,
+                            doorwayOutwardDir: outwardDir);
                         pedNet.AddEdge(poiNodeId, nearestSidewalkId, false);
                     }
                 }
