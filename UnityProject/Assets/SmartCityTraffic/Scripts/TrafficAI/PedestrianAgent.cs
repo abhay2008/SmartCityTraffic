@@ -282,7 +282,7 @@ namespace SmartCityTraffic.TrafficAI
 
                 // Refresh crosswalk aspect immediately so pedestrians never step off on a 1-frame stale Walk light
                 crosswalk.UpdateSignalState(forceVisuals: false);
-                bool lightIsGreen = crosswalk.CurrentAspect == PedestrianSignalAspect.Walk;
+                bool lightIsGreen = crosswalk.CanPedestrianStartCrossingNow();
                 bool roadIsSafe = lightIsGreen && crosswalk.IsSafeToStepIntoCrosswalk();
 
                 if (!roadIsSafe)
