@@ -17,7 +17,7 @@ namespace SmartCityTraffic.RoadNetwork
         public float criticalTtcSeconds = 1.55f;
         public float deadlockWaitThresholdSeconds = 8.0f;
         public float deadlockImmediateClearMeters = 6.5f;
-        public float maxEntryRingOccupancy = 0.62f;
+        public float maxEntryRingOccupancy = 0.48f;
         public float downstreamClearanceMeters = 11.0f;
 
         [Header("Circulating CW Arcs")]
@@ -58,12 +58,38 @@ namespace SmartCityTraffic.RoadNetwork
                     for (int cIdx = 0; cIdx < outgoing.Count; cIdx++)
                     {
                         JunctionConnector c = outgoing[cIdx];
-                        if (!IsCirculatingContinuationConnector(c))
+                        if (!IsCirculatingContinuationConnector(c) && (c == null || !c.isRoundaboutExit))
                         {
                             continue;
                         }
 
-                        totalLength += c.TotalLength;
+                        if (IsCirculatingContinuationConnector(c))
+                        {
+                            totalLength += c.TotalLength;
+                        }
+                        IReadOnlyList<IRoadVehicle> connVehicles = c.Vehicles;
+                        for (int vIdx = 0; vIdx < connVehicles.Count; vIdx++)
+                        {
+                            IRoadVehicle v = connVehicles[vIdx];
+                            if (v != null)
+                            {
+                                occupiedMeters += v.Length + 1.8f;
+                            }
+                        }
+                    }
+                }
+
+                List<JunctionConnector> incoming = arc.incomingConnectors;
+                if (incoming != null)
+                {
+                    for (int cIdx = 0; cIdx < incoming.Count; cIdx++)
+                    {
+                        JunctionConnector c = incoming[cIdx];
+                        if (c == null || !c.isRoundaboutEntry)
+                        {
+                            continue;
+                        }
+
                         IReadOnlyList<IRoadVehicle> connVehicles = c.Vehicles;
                         for (int vIdx = 0; vIdx < connVehicles.Count; vIdx++)
                         {
@@ -109,7 +135,20 @@ namespace SmartCityTraffic.RoadNetwork
                     for (int cIdx = 0; cIdx < outgoing.Count; cIdx++)
                     {
                         JunctionConnector c = outgoing[cIdx];
-                        if (IsCirculatingContinuationConnector(c))
+                        if (IsCirculatingContinuationConnector(c) || (c != null && c.isRoundaboutExit))
+                        {
+                            total += c.Vehicles.Count;
+                        }
+                    }
+                }
+
+                List<JunctionConnector> incoming = arc.incomingConnectors;
+                if (incoming != null)
+                {
+                    for (int cIdx = 0; cIdx < incoming.Count; cIdx++)
+                    {
+                        JunctionConnector c = incoming[cIdx];
+                        if (c != null && c.isRoundaboutEntry)
                         {
                             total += c.Vehicles.Count;
                         }
@@ -118,6 +157,67 @@ namespace SmartCityTraffic.RoadNetwork
             }
 
             return total;
+        }
+
+        public bool HasStalledCirculatingTraffic(float speedThreshold = 0.45f)
+        {
+            if (circulatingArcs == null)
+            {
+                return false;
+            }
+
+            int stalledCount = 0;
+            for (int i = 0; i < circulatingArcs.Count; i++)
+            {
+                LaneSegment arc = circulatingArcs[i];
+                if (arc == null)
+                {
+                    continue;
+                }
+
+                IReadOnlyList<IRoadVehicle> vehicles = arc.Vehicles;
+                for (int vIdx = 0; vIdx < vehicles.Count; vIdx++)
+                {
+                    IRoadVehicle v = vehicles[vIdx];
+                    if (v != null && v.Speed <= speedThreshold)
+                    {
+                        stalledCount++;
+                        if (stalledCount >= 2)
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                List<JunctionConnector> outgoing = arc.outgoingConnectors;
+                if (outgoing != null)
+                {
+                    for (int cIdx = 0; cIdx < outgoing.Count; cIdx++)
+                    {
+                        JunctionConnector c = outgoing[cIdx];
+                        if (!IsCirculatingContinuationConnector(c) && (c == null || !c.isRoundaboutExit))
+                        {
+                            continue;
+                        }
+
+                        IReadOnlyList<IRoadVehicle> connVehicles = c.Vehicles;
+                        for (int vIdx = 0; vIdx < connVehicles.Count; vIdx++)
+                        {
+                            IRoadVehicle v = connVehicles[vIdx];
+                            if (v != null && v.Speed <= speedThreshold)
+                            {
+                                stalledCount++;
+                                if (stalledCount >= 2)
+                                {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            return false;
         }
 
         public void GetCirculatingVehicles(List<IRoadVehicle> results)
@@ -244,9 +344,9 @@ namespace SmartCityTraffic.RoadNetwork
                 }
             }
 
-            // Anti-gridlock saturation gate: never admit new vehicles when the circulating ring is saturated,
-            // allowing circulating traffic to drain cleanly out of exits and preventing circular lockups.
-            if (GetCirculatingOccupancy() >= maxEntryRingOccupancy)
+            // Anti-gridlock saturation & stall gate: never admit new vehicles when the circulating ring is
+            // saturated or has stalled circulating vehicles, allowing the ring to drain cleanly out of exits.
+            if (GetCirculatingOccupancy() >= maxEntryRingOccupancy || HasStalledCirculatingTraffic())
             {
                 return false;
             }
@@ -256,7 +356,10 @@ namespace SmartCityTraffic.RoadNetwork
                 return true;
             }
 
-            if (waitingSeconds >= deadlockWaitThresholdSeconds && minGapMeters > deadlockImmediateClearMeters)
+            // Deadlock wait override may only proceed if there is no stopped/slow queue immediately downstream.
+            if (waitingSeconds >= deadlockWaitThresholdSeconds &&
+                minGapMeters > deadlockImmediateClearMeters &&
+                minTtcSeconds > 0.25f)
             {
                 return true;
             }

@@ -22,7 +22,7 @@ namespace SmartCityTraffic.Editor
         public const string SceneAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity.unity";
         public const string MeshesAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity_Meshes.asset";
         private const string AutoRebuildVersionKey = "SmartCity_AutoRebuildVersion";
-        private const string CurrentLayoutVersion = "v18_hidpi_hud_natural_foliage_bushes";
+        private const string CurrentLayoutVersion = "v19_no_doors_smooth_ped_flow";
 
         static SmartCitySceneRebuilder()
         {
@@ -759,20 +759,6 @@ namespace SmartCityTraffic.Editor
                             pr.sharedMaterial = pathMat;
                             pr.shadowCastingMode = ShadowCastingMode.Off;
                             pr.receiveShadows = true;
-                        }
-
-                        if (isEnterableBuilding && assets.buildingTrim != null)
-                        {
-                            GameObject door = GameObject.CreatePrimitive(PrimitiveType.Cube);
-                            door.name = $"Doorway_{poi.name}";
-                            door.transform.SetParent(footpathsParent.transform, false);
-                            door.transform.position = new Vector3(entrancePos.x, 1.05f, entrancePos.z) - outwardDir * 0.25f;
-                            door.transform.rotation = Quaternion.LookRotation(outwardDir, Vector3.up);
-                            door.transform.localScale = new Vector3(1.30f, 2.10f, 0.22f);
-                            MaterialAndPrefabFactory.StripCollider(door);
-                            Renderer dr = door.GetComponent<Renderer>();
-                            dr.sharedMaterial = assets.buildingTrim;
-                            dr.shadowCastingMode = ShadowCastingMode.Off;
                         }
 
                         int poiNodeId = pedNet.AddNode(

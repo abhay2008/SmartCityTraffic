@@ -517,5 +517,239 @@ namespace SmartCityTraffic.Tests.EditMode
                 PedestrianAgent.ClearStaticRegistries();
             }
         }
+
+        [Test]
+        public void RoundaboutRing_CountsExitAndEntryConnectorVehicles_InOccupancyAndCount()
+        {
+            IntersectionNode rb1 = _graph.GetIntersection("RB_1");
+            Assert.IsNotNull(rb1);
+            RoundaboutRing ring = rb1.roundaboutRing;
+            Assert.IsNotNull(ring);
+
+            JunctionConnector entryConn = null;
+            JunctionConnector exitConn = null;
+            for (int i = 0; i < rb1.connectors.Count; i++)
+            {
+                JunctionConnector c = rb1.connectors[i];
+                if (c == null) continue;
+                if (entryConn == null && c.isRoundaboutEntry) entryConn = c;
+                if (exitConn == null && c.isRoundaboutExit) exitConn = c;
+            }
+            Assert.IsNotNull(entryConn, "Expected a roundabout entry connector on RB_1.");
+            Assert.IsNotNull(exitConn, "Expected a roundabout exit connector on RB_1.");
+
+            var vEntry = new StubRoadVehicle { VehicleId = 801, Speed = 3.0f, Length = 4.5f };
+            var vExit = new StubRoadVehicle { VehicleId = 802, Speed = 2.0f, Length = 4.5f };
+            entryConn.RegisterVehicle(vEntry);
+            exitConn.RegisterVehicle(vExit);
+            try
+            {
+                Assert.AreEqual(2, ring.GetCirculatingVehicleCount(),
+                    "Both roundabout entry and exit connector vehicles must be counted in ring load.");
+                Assert.Greater(ring.GetCirculatingOccupancy(), 0.10f,
+                    "Entry and exit connector vehicles must contribute to circulating ring occupancy.");
+            }
+            finally
+            {
+                entryConn.UnregisterVehicle(vEntry);
+                exitConn.UnregisterVehicle(vExit);
+            }
+        }
+
+        [Test]
+        public void RoundaboutRing_StalledCirculatingTrafficAndDownstreamQueue_NeverBypassedByDeadlockWaitTimer()
+        {
+            IntersectionNode rb1 = _graph.GetIntersection("RB_1");
+            Assert.IsNotNull(rb1);
+            RoundaboutRing ring = rb1.roundaboutRing;
+            Assert.IsNotNull(ring);
+            Assert.GreaterOrEqual(ring.circulatingArcs.Count, 2);
+
+            LaneSegment arc0 = ring.circulatingArcs[0];
+            LaneSegment arc1 = ring.circulatingArcs[1];
+            var stalled1 = new StubRoadVehicle { VehicleId = 811, DistanceAlongLane = arc0.TotalLength * 0.5f, Speed = 0.0f, Length = 4.5f };
+            var stalled2 = new StubRoadVehicle { VehicleId = 812, DistanceAlongLane = arc1.TotalLength * 0.5f, Speed = 0.1f, Length = 4.5f };
+            arc0.RegisterVehicle(stalled1);
+            arc1.RegisterVehicle(stalled2);
+            try
+            {
+                Assert.IsTrue(ring.HasStalledCirculatingTraffic(),
+                    "Two stopped circulating vehicles must trigger stalled-ring protection.");
+                Vector3 entryPos = arc0.StartPoint;
+                bool canEnter = ring.EvaluateEntryGap(entryPos, float.NaN, 25.0f, out _, out _);
+                Assert.IsFalse(canEnter,
+                    "New entries must be blocked while circulating traffic is stalled, even after deadlock wait threshold.");
+            }
+            finally
+            {
+                arc0.UnregisterVehicle(stalled1);
+                arc1.UnregisterVehicle(stalled2);
+            }
+
+            // Single stopped vehicle 8.0 m downstream of an entry mouth (clearance > deadlockImmediateClearMeters, minTtc == 0)
+            var downstreamStopped = new StubRoadVehicle
+            {
+                VehicleId = 813,
+                DistanceAlongLane = Mathf.Min(arc0.TotalLength - 1.0f, 8.0f),
+                Speed = 0.0f,
+                Length = 4.5f
+            };
+            arc0.RegisterVehicle(downstreamStopped);
+            try
+            {
+                Vector3 entryPoint = arc0.StartPoint;
+                bool canEnter = ring.EvaluateEntryGap(entryPoint, float.NaN, 25.0f, out _, out float minTtc);
+                Assert.AreEqual(0f, minTtc, 1e-4f, "Stopped vehicle downstream of entry mouth must report zero TTC.");
+                Assert.IsFalse(canEnter,
+                    "Deadlock wait timer must NEVER force a vehicle into a stopped downstream queue.");
+            }
+            finally
+            {
+                arc0.UnregisterVehicle(downstreamStopped);
+            }
+        }
+
+        [Test]
+        public void RoundaboutRing_MultiArmStressSimulation_ZeroCircularDeadlock()
+        {
+            VehicleAgent.ClearStaticRegistries();
+            try
+            {
+                GameObject spawnerGo = new GameObject("RBStressSpawner");
+                spawnerGo.transform.SetParent(_root.transform, false);
+                TrafficSpawner spawner = spawnerGo.AddComponent<TrafficSpawner>();
+                spawner.roadGraph = _graph;
+                spawner.DrivenExternally = true;
+                spawner.spawnRatePerMinute = 140.0f;
+                spawner.rushHourActive = true;
+                spawner.maxActiveVehicles = 64;
+                spawner.SetSeed(2026);
+
+                IntersectionNode rb1 = _graph.GetIntersection("RB_1");
+                Assert.IsNotNull(rb1);
+                RoundaboutRing ring = rb1.roundaboutRing;
+                Assert.IsNotNull(ring);
+
+                for (int i = 0; i < _controllers.Count; i++)
+                {
+                    _controllers[i].DrivenExternally = true;
+                    _controllers[i].SetController(new NetworkedSmartController());
+                    _controllers[i].ResetSignalState();
+                }
+
+                const float dt = 0.05f;
+                float simTime = 0f;
+                float continuousRingStallSeconds = 0f;
+                float maxContinuousRingStallSeconds = 0f;
+                int rbEntriesObserved = 0;
+
+                // Simulate 45 seconds of heavy rush-hour load
+                for (int step = 0; step < 900; step++)
+                {
+                    simTime += dt;
+                    for (int i = 0; i < _controllers.Count; i++)
+                    {
+                        _controllers[i].StepControl(dt, simTime, null);
+                    }
+                    spawner.StepSpawner(dt);
+
+                    IReadOnlyList<VehicleAgent> agents = VehicleAgent.ActiveAgents;
+                    for (int a = agents.Count - 1; a >= 0; a--)
+                    {
+                        if (a < agents.Count && agents[a] != null)
+                        {
+                            agents[a].StepAgent(dt);
+                        }
+                    }
+
+                    int ringCount = ring.GetCirculatingVehicleCount();
+                    if (ringCount > 0)
+                    {
+                        rbEntriesObserved++;
+                        bool allStopped = ring.HasStalledCirculatingTraffic(0.35f) && ringCount >= 3;
+                        if (allStopped)
+                        {
+                            continuousRingStallSeconds += dt;
+                            if (continuousRingStallSeconds > maxContinuousRingStallSeconds)
+                            {
+                                maxContinuousRingStallSeconds = continuousRingStallSeconds;
+                            }
+                        }
+                        else
+                        {
+                            continuousRingStallSeconds = 0f;
+                        }
+                    }
+                    else
+                    {
+                        continuousRingStallSeconds = 0f;
+                    }
+                }
+
+                Assert.Greater(rbEntriesObserved, 20, "Roundabout RB_1 should carry active traffic during rush-hour stress test.");
+                Assert.Less(maxContinuousRingStallSeconds, 10.0f,
+                    $"Roundabout RB_1 stalled continuously for {maxContinuousRingStallSeconds:F2}s (>= 10s deadlock threshold).");
+            }
+            finally
+            {
+                VehicleAgent.ClearStaticRegistries();
+            }
+        }
+
+        [Test]
+        public void RoundaboutCrosswalk_DefersUnsignalizedPedPriority_WhileRingIsCongested()
+        {
+            PedestrianCrosswalk.ClearStaticRegistries();
+            IntersectionNode rb1 = _graph.GetIntersection("RB_1");
+            Assert.IsNotNull(rb1);
+            RoundaboutRing ring = rb1.roundaboutRing;
+            Assert.IsNotNull(ring);
+
+            GameObject cwGo = new GameObject("RB1_TestCrosswalk");
+            cwGo.transform.SetParent(_root.transform, false);
+            PedestrianCrosswalk cw = cwGo.AddComponent<PedestrianCrosswalk>();
+            cw.intersectionNode = rb1;
+            cw.isSignalized = false;
+            cw.curbPointA = new Vector3(-20f, 0.14f, 0f);
+            cw.curbPointB = new Vector3(-20f, 0.14f, 8f);
+            cw.center = new Vector3(-20f, 0.02f, 4f);
+            cw.crossingLength = 8.0f;
+            cw.RegisterWaitingPedestrian();
+
+            // Load RB_1 arcs above 0.42 occupancy
+            List<(LaneSegment arc, StubRoadVehicle v)> placed = new List<(LaneSegment, StubRoadVehicle)>();
+            for (int i = 0; i < ring.circulatingArcs.Count; i++)
+            {
+                LaneSegment arc = ring.circulatingArcs[i];
+                for (int k = 0; k < 2; k++)
+                {
+                    var stub = new StubRoadVehicle
+                    {
+                        VehicleId = 900 + i * 10 + k,
+                        DistanceAlongLane = Mathf.Min(arc.TotalLength - 1f, 3f + k * 7f),
+                        Speed = 4.0f,
+                        Length = 4.5f
+                    };
+                    arc.RegisterVehicle(stub);
+                    placed.Add((arc, stub));
+                }
+            }
+
+            try
+            {
+                Assert.GreaterOrEqual(ring.GetCirculatingOccupancy(), 0.42f);
+                cw.UpdateSignalState(forceVisuals: true);
+                Assert.AreEqual(PedestrianSignalAspect.DontWalk, cw.CurrentAspect,
+                    "Unsignalized roundabout crosswalk must hold DontWalk while RB_1 ring is congested so exits drain.");
+            }
+            finally
+            {
+                for (int i = 0; i < placed.Count; i++)
+                {
+                    placed[i].arc.UnregisterVehicle(placed[i].v);
+                }
+                PedestrianCrosswalk.ClearStaticRegistries();
+            }
+        }
     }
 }

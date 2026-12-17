@@ -370,7 +370,8 @@ namespace SmartCityTraffic.TrafficAI
                 waitSeconds += dt;
             }
 
-            if (currentConnector != null && speed <= 0.35f)
+            bool inJunctionOrRing = currentConnector != null || (currentLane != null && currentLane.isRoundaboutArc);
+            if (inJunctionOrRing && speed <= 0.35f)
             {
                 _connectorStallSeconds += dt;
             }
@@ -547,9 +548,10 @@ namespace SmartCityTraffic.TrafficAI
                         continue;
                     }
 
-                    // If already inside an intersection connector, only yield to actively crossing pedestrians
-                    // (never freeze in the middle of the junction box just because someone is waiting on the curb)
-                    if (currentConnector != null && !cw.HasPedestriansCrossing)
+                    // If already inside an intersection connector or circulating on the roundabout ring, only yield
+                    // to actively crossing pedestrians (never freeze the ring for someone waiting on the curb)
+                    bool insideJunctionOrRing = currentConnector != null || (currentLane != null && currentLane.isRoundaboutArc);
+                    if (insideJunctionOrRing && !cw.HasPedestriansCrossing)
                     {
                         continue;
                     }
@@ -666,8 +668,40 @@ namespace SmartCityTraffic.TrafficAI
             }
         }
 
+        private static bool IsOnRoundaboutRing(VehicleAgent v)
+        {
+            return (v.currentLane != null && v.currentLane.isRoundaboutArc) ||
+                   (v.currentConnector != null && v.currentConnector.isRoundaboutConnector && !v.currentConnector.isRoundaboutEntry);
+        }
+
+        private static bool IsEnteringRoundabout(VehicleAgent v)
+        {
+            return v.currentConnector != null && v.currentConnector.isRoundaboutEntry;
+        }
+
         private bool HasConnectorClearancePriority(VehicleAgent other)
         {
+            // Indian LHT roundabout right-of-way: circulating/exiting ring traffic always has priority over entering traffic
+            bool myOnRing = IsOnRoundaboutRing(this);
+            bool otherOnRing = IsOnRoundaboutRing(other);
+            if (myOnRing && IsEnteringRoundabout(other))
+            {
+                return true;
+            }
+            if (IsEnteringRoundabout(this) && otherOnRing)
+            {
+                return false;
+            }
+            if (myOnRing && otherOnRing)
+            {
+                bool myExiting = currentConnector != null && currentConnector.isRoundaboutExit;
+                bool otherExiting = other.currentConnector != null && other.currentConnector.isRoundaboutExit;
+                if (myExiting != otherExiting)
+                {
+                    return myExiting;
+                }
+            }
+
             if (currentConnector != null && other.currentConnector == null)
             {
                 return true;
@@ -794,15 +828,18 @@ namespace SmartCityTraffic.TrafficAI
                 float myHalfWidInOther = 0.5f * (width * cosH + length * sinH);
                 bool mutualAhead = otherFwdProj > 0.10f && otherLatProj < (0.5f * other.width + myHalfWidInOther + 0.12f);
                 bool bothStalled = speed <= 0.40f && other.speed <= 0.40f;
-                bool stalledOnDifferentConnector = currentConnector != null &&
-                                                   _connectorStallSeconds >= 2.0f &&
-                                                   other.currentConnector != currentConnector &&
-                                                   bothStalled;
+                bool myInJunctionOrRing = currentConnector != null || (currentLane != null && currentLane.isRoundaboutArc);
+                bool differentSegment = (currentConnector != null && other.currentConnector != currentConnector) ||
+                                        (currentLane != null && other.currentLane != currentLane);
+                bool stalledInJunctionOrRing = myInJunctionOrRing &&
+                                               _connectorStallSeconds >= 1.8f &&
+                                               differentSegment &&
+                                               bothStalled;
 
-                if ((mutualAhead && headingDot < 0.75f) || stalledOnDifferentConnector)
+                if ((mutualAhead && headingDot < 0.75f) || stalledInJunctionOrRing)
                 {
                     bool directlyBlockingNose = lateralProj < (0.5f * width + 0.20f) && spatialGap < 0.8f;
-                    bool allowPriorityRelease = !directlyBlockingNose || stalledOnDifferentConnector;
+                    bool allowPriorityRelease = !directlyBlockingNose || stalledInJunctionOrRing;
                     if (allowPriorityRelease && HasConnectorClearancePriority(other))
                     {
                         continue;
@@ -902,7 +939,7 @@ namespace SmartCityTraffic.TrafficAI
                     }
 
                     // Circulating roundabout traffic has right-of-way over entering vehicles,
-                    // unless an entering vehicle is already deeply committed (>45%) into the shared merge.
+                    // unless an entering vehicle is already deeply committed (>65%) into the shared merge.
                     if (isCirculatingRoundabout && otherConn.isRoundaboutEntry)
                     {
                         bool deeplyCommitted = false;
@@ -911,7 +948,7 @@ namespace SmartCityTraffic.TrafficAI
                             for (int vIdx = 0; vIdx < otherVehicles.Count; vIdx++)
                             {
                                 VehicleAgent other = otherVehicles[vIdx];
-                                if (other != null && other.distanceAlongConnector > otherConn.TotalLength * 0.45f)
+                                if (other != null && other.distanceAlongConnector > otherConn.TotalLength * 0.65f)
                                 {
                                     deeplyCommitted = true;
                                     break;
@@ -996,10 +1033,26 @@ namespace SmartCityTraffic.TrafficAI
                     if (nextLane != null)
                     {
                         float arcEntryGap = GetLaneEntryGap(nextLane, out float rearSpeed);
-                        if (nextLane.GetOccupancy() >= 0.72f ||
+                        if (nextLane.GetOccupancy() >= 0.65f ||
                             (arcEntryGap < length + 2.2f && rearSpeed <= 4.0f))
                         {
                             arcHasRoom = false;
+                        }
+                    }
+
+                    // Also refuse entry if our immediate roundabout exit corridor is already backed up
+                    if (arcHasRoom && _route != null && routeLaneIndex + 1 < _route.connectors.Count)
+                    {
+                        JunctionConnector afterArcConn = _route.connectors[routeLaneIndex + 1];
+                        if (afterArcConn != null && afterArcConn.isRoundaboutExit && afterArcConn.outgoingLane != null)
+                        {
+                            LaneSegment exitLane = afterArcConn.outgoingLane;
+                            float exitGap = GetLaneEntryGap(exitLane, out float exitRearSpeed);
+                            if (exitLane.GetOccupancy() >= 0.88f ||
+                                (exitGap < length + 1.5f && exitRearSpeed <= 2.5f))
+                            {
+                                arcHasRoom = false;
+                            }
                         }
                     }
 

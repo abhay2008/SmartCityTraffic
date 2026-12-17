@@ -516,6 +516,15 @@ namespace SmartCityTraffic.TrafficAI
                     return PedestrianSignalAspect.DontWalk;
                 }
 
+                // If this unsignalized crosswalk sits on a roundabout arm and the ring is busy, let
+                // circulating/exiting cars drain first (while still capping pedestrian wait at maxPedestrianWaitSeconds).
+                if (intersectionNode != null && intersectionNode.roundaboutRing != null &&
+                    intersectionNode.roundaboutRing.GetCirculatingOccupancy() >= 0.42f &&
+                    _waitElapsedSeconds < maxPedestrianWaitSeconds)
+                {
+                    return PedestrianSignalAspect.DontWalk;
+                }
+
                 int nearbyVehicles = CountNearbyConflictingVehicles();
                 bool grantPedPriority = nearbyVehicles == 0 ||
                                         (nearbyVehicles <= 1 && _waitElapsedSeconds >= 3.0f) ||
