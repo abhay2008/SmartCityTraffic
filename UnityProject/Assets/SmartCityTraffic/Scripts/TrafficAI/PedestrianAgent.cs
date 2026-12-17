@@ -68,6 +68,9 @@ namespace SmartCityTraffic.TrafficAI
         private Vector3 _velocity;
 
         private int _currentNodeId = -1;
+        private int _homePoiNodeId = -1;
+        private int _lastDestinationNodeId = -1;
+        private bool _headingHome;
         private readonly List<int> _path = new List<int>(64);
         private int _pathStepIndex;
 
@@ -134,7 +137,12 @@ namespace SmartCityTraffic.TrafficAI
             _network = network;
             _rng = new System.Random(seed);
             _currentNodeId = startNodeId;
-            _baseDesiredSpeed = 1.15f + (float)_rng.NextDouble() * 0.42f; // 1.15 - 1.57 m/s
+            _homePoiNodeId = (_network != null && startNodeId >= 0 && startNodeId < _network.nodes.Count && _network.nodes[startNodeId].isPoi)
+                ? startNodeId
+                : -1;
+            _lastDestinationNodeId = startNodeId;
+            _headingHome = false;
+            _baseDesiredSpeed = 1.25f + (float)_rng.NextDouble() * 0.35f; // 1.25 - 1.60 m/s purposeful walk
             _lateralOffset = ((float)_rng.NextDouble() - 0.5f) * 0.72f;
             _stridePhase = (float)_rng.NextDouble() * Mathf.PI * 2f;
             _velocity = Vector3.zero;
@@ -470,11 +478,8 @@ namespace SmartCityTraffic.TrafficAI
             // Repulsive + predictive sidestepping pedestrian-pedestrian social force
             Vector3 socialForce = ComputePedestrianRepulsion(pos, eDir);
 
-            // Close-range vehicle interaction force while crossing
-            if (_isCrossing)
-            {
-                socialForce += ComputeVehicleAvoidance(pos, eDir);
-            }
+            // Always steer cleanly around any vehicle (stopped or moving) near the walkway or crosswalk
+            socialForce += ComputeVehicleAvoidance(pos, eDir);
 
             Vector3 totalAccel = drivingForce + socialForce;
             totalAccel.y = 0f;
@@ -706,22 +711,32 @@ namespace SmartCityTraffic.TrafficAI
 
                 float fwd = Vector3.Dot(delta, vFwd);
                 float lat = Vector3.Dot(delta, vRight);
-                float halfLen = v.Length * 0.5f + 0.30f;
-                float halfWid = v.Width * 0.5f + 0.30f;
+                float halfLen = v.Length * 0.5f + 0.42f;
+                float halfWid = v.Width * 0.5f + 0.42f;
 
                 if (Mathf.Abs(fwd) < halfLen && Mathf.Abs(lat) < halfWid)
                 {
                     float penLat = halfWid - Mathf.Abs(lat);
                     float penFwd = halfLen - Mathf.Abs(fwd);
+                    Vector3 pushNormal;
                     if (penLat <= penFwd)
                     {
                         float sign = lat >= 0f ? 1f : -1f;
-                        myPos += vRight * (sign * (penLat + 0.06f));
+                        pushNormal = vRight * sign;
+                        myPos += pushNormal * (penLat + 0.08f);
                     }
                     else
                     {
                         float sign = fwd >= 0f ? 1f : -1f;
-                        myPos += vFwd * (sign * (penFwd + 0.06f));
+                        pushNormal = vFwd * sign;
+                        myPos += pushNormal * (penFwd + 0.08f);
+                    }
+
+                    // Cancel inward velocity component so pedestrians slide cleanly around hulls instead of vibrating
+                    float inwardSpeed = Vector3.Dot(_velocity, pushNormal);
+                    if (inwardSpeed < 0f)
+                    {
+                        _velocity -= pushNormal * inwardSpeed;
                     }
                     modified = true;
                 }
@@ -737,12 +752,17 @@ namespace SmartCityTraffic.TrafficAI
         {
             Vector3 force = Vector3.zero;
             IReadOnlyList<VehicleAgent> vehicles = VehicleAgent.ActiveAgents;
-            const float checkRadiusSq = 5.5f * 5.5f;
+            if (vehicles == null || vehicles.Count == 0)
+            {
+                return force;
+            }
+
+            const float checkRadiusSq = 7.5f * 7.5f;
 
             for (int i = 0; i < vehicles.Count; i++)
             {
                 VehicleAgent v = vehicles[i];
-                if (v == null || v.IsCompleted || v.Speed <= 0.45f)
+                if (v == null || v.IsCompleted)
                 {
                     continue;
                 }
@@ -755,25 +775,68 @@ namespace SmartCityTraffic.TrafficAI
                     continue;
                 }
 
-                float dist = Mathf.Sqrt(distSq);
                 Vector3 vFwd = v.transform.forward;
                 vFwd.y = 0f;
-                if (vFwd.sqrMagnitude > 1e-5f)
+                if (vFwd.sqrMagnitude < 1e-5f)
                 {
-                    vFwd.Normalize();
-                    // Ignore vehicles that are not moving toward this pedestrian
-                    if (Vector3.Dot(vFwd, diff / dist) < 0.25f)
+                    continue;
+                }
+                vFwd.Normalize();
+                Vector3 vRight = new Vector3(vFwd.z, 0f, -vFwd.x);
+
+                float fwd = Vector3.Dot(diff, vFwd);
+                float lat = Vector3.Dot(diff, vRight);
+                float halfLen = v.Length * 0.5f + 0.55f;
+                float halfWid = v.Width * 0.5f + 0.55f;
+
+                // Signed clearance from the expanded OBB around the vehicle
+                float dx = Mathf.Max(0f, Mathf.Abs(fwd) - halfLen);
+                float dz = Mathf.Max(0f, Mathf.Abs(lat) - halfWid);
+                float obbDist = Mathf.Sqrt(dx * dx + dz * dz);
+
+                if (obbDist > 1.85f)
+                {
+                    continue;
+                }
+
+                // 1. Stopped or slow vehicle blocking our walkway/crosswalk: steer smoothly around the closer bumper!
+                if (v.Speed <= 0.65f)
+                {
+                    float headingToward = Vector3.Dot(walkDir, -diff.normalized);
+                    if (obbDist < 0.45f || headingToward > 0.15f)
                     {
-                        continue;
+                        float prox = 1.0f - Mathf.Clamp01(obbDist / 1.85f);
+                        Vector3 outward;
+                        if (Mathf.Abs(lat) / halfWid >= Mathf.Abs(fwd) / halfLen)
+                        {
+                            outward = vRight * (lat >= 0f ? 1f : -1f);
+                            float bumperSign = fwd >= 0f ? 1f : -1f;
+                            Vector3 tangent = vFwd * bumperSign;
+                            force += (outward * 5.0f + tangent * 6.5f) * (0.45f + prox * 1.15f);
+                        }
+                        else
+                        {
+                            outward = vFwd * (fwd >= 0f ? 1f : -1f);
+                            float sideSign = lat >= 0f ? 1f : -1f;
+                            Vector3 tangent = vRight * sideSign;
+                            force += (outward * 5.0f + tangent * 6.5f) * (0.45f + prox * 1.15f);
+                        }
                     }
+                    continue;
+                }
+
+                // 2. Moving vehicle approaching this pedestrian: hurry cleanly out of its path
+                float dist = Mathf.Sqrt(distSq);
+                if (Vector3.Dot(vFwd, diff / dist) < 0.25f)
+                {
+                    continue;
                 }
 
                 float safeDist = Mathf.Max(v.Length, v.Width) * 0.58f + PersonalRadius;
                 if (dist < safeDist + 1.8f)
                 {
-                    // Hurry across along walkDir rather than drifting sideways off the crosswalk
                     Vector3 pushDir = (walkDir * 1.15f + (diff / dist) * 0.35f).normalized;
-                    float strength = Mathf.Clamp01((safeDist + 1.8f - dist) / 2.0f) * 5.5f;
+                    float strength = Mathf.Clamp01((safeDist + 1.8f - dist) / 2.0f) * 6.0f;
                     force += pushDir * strength;
                 }
             }
@@ -926,26 +989,71 @@ namespace SmartCityTraffic.TrafficAI
                 return;
             }
 
+            Vector3 currPos = _network.nodes[_currentNodeId].position;
+            List<int> pois = _network.poiNodeIndices;
+
+            // Assign a persistent Home building/POI if not yet set
+            if (_homePoiNodeId < 0 && pois != null && pois.Count > 0)
+            {
+                _homePoiNodeId = pois[_rng.Next(pois.Count)];
+            }
+
+            // Purposeful commuter loop: alternate between Home and meaningful distant POIs (buildings, parks, shops)
+            if (_headingHome && _homePoiNodeId >= 0 && _homePoiNodeId != _currentNodeId)
+            {
+                _headingHome = false;
+                if (_network.TryFindPath(_currentNodeId, _homePoiNodeId, _path) && _path.Count >= 2)
+                {
+                    _lastDestinationNodeId = _homePoiNodeId;
+                    _pathStepIndex = 1;
+                    return;
+                }
+            }
+
+            if (pois != null && pois.Count > 1)
+            {
+                // Prefer distant POIs (>= 25m first, then >= 12m) so pedestrians make realistic multi-block trips
+                float[] minDistances = { 25.0f, 12.0f, 0.0f };
+                for (int tier = 0; tier < minDistances.Length; tier++)
+                {
+                    float minDistSq = minDistances[tier] * minDistances[tier];
+                    for (int attempt = 0; attempt < 16; attempt++)
+                    {
+                        int goalId = pois[_rng.Next(pois.Count)];
+                        if (goalId == _currentNodeId || (tier < 2 && goalId == _lastDestinationNodeId))
+                        {
+                            continue;
+                        }
+
+                        Vector3 diff = _network.nodes[goalId].position - currPos;
+                        diff.y = 0f;
+                        if (diff.sqrMagnitude < minDistSq)
+                        {
+                            continue;
+                        }
+
+                        if (_network.TryFindPath(_currentNodeId, goalId, _path) && _path.Count >= 2)
+                        {
+                            _lastDestinationNodeId = goalId;
+                            _headingHome = (_homePoiNodeId >= 0 && goalId != _homePoiNodeId && _rng.NextDouble() < 0.45);
+                            _pathStepIndex = 1;
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // Fallback only if graph has no reachable POIs
             for (int attempt = 0; attempt < 10; attempt++)
             {
-                int goalId;
-                bool choosePoi = _network.poiNodeIndices.Count > 0 && _rng.NextDouble() < 0.75;
-                if (choosePoi)
-                {
-                    goalId = _network.poiNodeIndices[_rng.Next(_network.poiNodeIndices.Count)];
-                }
-                else
-                {
-                    goalId = _rng.Next(_network.nodes.Count);
-                }
-
+                int goalId = _rng.Next(_network.nodes.Count);
                 if (goalId == _currentNodeId)
                 {
                     continue;
                 }
-
                 if (_network.TryFindPath(_currentNodeId, goalId, _path) && _path.Count >= 2)
                 {
+                    _lastDestinationNodeId = goalId;
                     _pathStepIndex = 1;
                     return;
                 }

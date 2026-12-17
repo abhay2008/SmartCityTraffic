@@ -17,7 +17,7 @@ namespace SmartCityTraffic.TrafficAI
         public const float IdmComfortDecel = 2.8f;
         public const float IdmMinGap = 1.8f;
         public const float IdmMaxDecel = -6.5f;
-        public const float StopBarOffsetMeters = 0.4f;
+        public const float StopBarOffsetMeters = 1.15f;
         public const float TurnSignalApproachMeters = 22.0f;
         public const float SpillbackOccupancyThreshold = 0.90f;
         public const float SpillbackMinGapMargin = 1.5f;
@@ -935,18 +935,24 @@ namespace SmartCityTraffic.TrafficAI
 
                 if (aspect == SignalAspect.Red)
                 {
-                    if (sStop >= -0.35f)
+                    // Stop cleanly behind the stop bar if not already committed over the crosswalk
+                    float redSafeStop = (speed * speed) / (2.0f * 6.5f);
+                    if (sStop >= 0.0f || (sStop >= -0.20f && speed <= 2.2f))
+                    {
+                        stopForSignal = true;
+                    }
+                    else if (sStop >= -0.35f && redSafeStop <= 1.2f)
                     {
                         stopForSignal = true;
                     }
                 }
                 else if (aspect == SignalAspect.Amber)
                 {
-                    // Exception: already past stop bar, or moving > 8 m/s and unable to stop safely within < 2.5 m / stopping distance
+                    // Exception: already past stop bar, or moving > 7 m/s and unable to stop safely before the crosswalk
                     // (never rush through on Amber if a conflicting vehicle is still inside the box)
                     float safeStopDist = (speed * speed) / (2.0f * 5.0f);
-                    bool unableToStopSafely = !hasConflictingVehicleInBox && speed > 8.0f && (sStop < 2.5f || sStop < safeStopDist);
-                    if (sStop >= 0f && !unableToStopSafely)
+                    bool unableToStopSafely = !hasConflictingVehicleInBox && speed > 7.0f && (sStop < 2.5f || sStop < safeStopDist);
+                    if (sStop >= 0.25f && !unableToStopSafely)
                     {
                         stopForSignal = true;
                     }

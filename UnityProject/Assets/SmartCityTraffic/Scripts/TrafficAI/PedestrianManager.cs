@@ -128,7 +128,7 @@ namespace SmartCityTraffic.TrafficAI
             for (int i = 0; i < count; i++)
             {
                 int startNodeId;
-                if (pedestrianNetwork.poiNodeIndices.Count > 0 && i % 2 == 0)
+                if (pedestrianNetwork.poiNodeIndices.Count > 0)
                 {
                     startNodeId = pedestrianNetwork.poiNodeIndices[rng.Next(pedestrianNetwork.poiNodeIndices.Count)];
                 }

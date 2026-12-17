@@ -359,7 +359,7 @@ namespace SmartCityTraffic.TrafficAI
                 float edgeGap = absPerp - halfOverlapPerp;
 
                 // 1. Vehicle is literally occupying or straddling the crosswalk right now (even if stopped)
-                if (alongCw <= halfLen + 0.6f && edgeGap <= 1.0f)
+                if (alongCw <= halfLen + v.Width * 0.5f + 0.8f && edgeGap <= 1.35f)
                 {
                     return false;
                 }
