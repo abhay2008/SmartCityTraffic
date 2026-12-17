@@ -433,7 +433,7 @@ namespace SmartCityTraffic.Editor
             mat.SetFloat(MetallicProp, metallic);
             mat.EnableKeyword("_EMISSION");
             mat.SetColor(EmissionColorProp, emissionColor);
-            mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeIndirectEmission;
+            mat.globalIlluminationFlags = MaterialGlobalIlluminationFlags.RealtimeEmissive;
 
             if (isNew)
             {
