@@ -80,6 +80,7 @@ namespace SmartCityTraffic.TrafficAI
         private string _lastCheckedLotId;
         private float _parkingStuckTimer;
         private float _connectorStallSeconds;
+        private float _lastObstacleGap = float.PositiveInfinity;
         private float _recoverTimer;
         private Vector3 _recoverTarget;
         private ParkingState _recoverResumeState;
@@ -216,6 +217,7 @@ namespace SmartCityTraffic.TrafficAI
             _lastCheckedLotId = null;
             _parkingStuckTimer = 0f;
             _connectorStallSeconds = 0f;
+            _lastObstacleGap = float.PositiveInfinity;
             _recoverTimer = 0f;
             _recoverAttempts = 0;
 
@@ -242,7 +244,7 @@ namespace SmartCityTraffic.TrafficAI
             }
 
             _isInitialized = true;
-            UpdateTransformAndVisuals();
+            UpdateTransformAndVisuals(0f, immediate: true);
         }
 
         public void ResetWaitTracking(bool resetRoundaboutWait = true)
@@ -318,6 +320,7 @@ namespace SmartCityTraffic.TrafficAI
             desiredSpeed = targetDesiredSpeed;
 
             EvaluateObstacles(dt, upcomingConnector, out float minGap, out float leaderSpeed);
+            _lastObstacleGap = minGap;
 
             // Urban IDM acceleration
             float vRatio = speed / Mathf.Max(0.5f, targetDesiredSpeed);
@@ -380,7 +383,7 @@ namespace SmartCityTraffic.TrafficAI
 
             if (!_isCompleted)
             {
-                UpdateTransformAndVisuals();
+                UpdateTransformAndVisuals(dt, immediate: false);
             }
         }
 
@@ -405,6 +408,11 @@ namespace SmartCityTraffic.TrafficAI
             if (currentConnector != null)
             {
                 baseLimit = currentConnector.speedLimit > 0.1f ? currentConnector.speedLimit : 9.0f;
+                if (currentConnector.turnType != TurnType.Straight)
+                {
+                    float turnCap = archetype == VehicleArchetype.VanBus ? 7.2f : 8.8f;
+                    baseLimit = Mathf.Min(baseLimit, turnCap);
+                }
             }
             else if (currentLane != null)
             {
@@ -1235,7 +1243,40 @@ namespace SmartCityTraffic.TrafficAI
             }
         }
 
-        private void UpdateTransformAndVisuals()
+        private float ComputeAdaptiveTurnRate(float angleDiffDeg, bool obstacleNearby, bool isParkingManeuver)
+        {
+            float baseDegPerSec;
+            switch (archetype)
+            {
+                case VehicleArchetype.CompactCar:
+                    baseDegPerSec = isParkingManeuver ? 92f : 102f;
+                    break;
+                case VehicleArchetype.VanBus:
+                    baseDegPerSec = isParkingManeuver ? 62f : 68f;
+                    break;
+                default:
+                    baseDegPerSec = isParkingManeuver ? 78f : 88f;
+                    break;
+            }
+
+            // Gentle speed-linked steering feel: calmer while cruising/creeping, never twitchy
+            float speedScale = isParkingManeuver
+                ? 1.0f
+                : Mathf.Clamp(speed / 4.5f, 0.45f, 1.15f);
+
+            // Unlock fast turning capability only when the turn angle is tight or an obstacle/vehicle is nearby
+            float tightThreshold = isParkingManeuver ? 28f : 22f;
+            float tightMaxAngle = isParkingManeuver ? 70f : 65f;
+            float angleBoost = angleDiffDeg > tightThreshold
+                ? Mathf.Lerp(1.0f, 2.6f, Mathf.InverseLerp(tightThreshold, tightMaxAngle, angleDiffDeg))
+                : 1.0f;
+
+            float obstacleBoost = obstacleNearby ? 2.15f : 1.0f;
+            float turnMultiplier = Mathf.Max(angleBoost, obstacleBoost);
+            return Mathf.Clamp(baseDegPerSec * speedScale * turnMultiplier, 28f, 260f);
+        }
+
+        private void UpdateTransformAndVisuals(float dt = 0f, bool immediate = false)
         {
             Vector3 pos = transform.position;
             Vector3 tan = transform.forward;
@@ -1252,7 +1293,19 @@ namespace SmartCityTraffic.TrafficAI
             tan.y = 0f;
             if (tan.sqrMagnitude > 1e-6f)
             {
-                transform.SetPositionAndRotation(pos, Quaternion.LookRotation(tan.normalized, Vector3.up));
+                Quaternion targetRot = Quaternion.LookRotation(tan.normalized, Vector3.up);
+                if (immediate || dt <= 0f)
+                {
+                    transform.SetPositionAndRotation(pos, targetRot);
+                }
+                else
+                {
+                    float angleDiff = Quaternion.Angle(transform.rotation, targetRot);
+                    bool obstacleNearby = !float.IsPositiveInfinity(_lastObstacleGap) && _lastObstacleGap < 5.5f;
+                    float maxDegPerSec = ComputeAdaptiveTurnRate(angleDiff, obstacleNearby, isParkingManeuver: false);
+                    Quaternion smoothRot = Quaternion.RotateTowards(transform.rotation, targetRot, maxDegPerSec * dt);
+                    transform.SetPositionAndRotation(pos, smoothRot);
+                }
             }
             else
             {
@@ -1592,7 +1645,10 @@ namespace SmartCityTraffic.TrafficAI
                 {
                     Vector3 faceDir = reverse ? -travelDir : travelDir;
                     Quaternion targetRot = Quaternion.LookRotation(faceDir, Vector3.up);
-                    transform.rotation = Quaternion.RotateTowards(transform.rotation, targetRot, 240f * dt);
+                    float angleDiff = Quaternion.Angle(transform.rotation, targetRot);
+                    bool obstacleNearby = speedScale < 0.85f;
+                    float maxDegPerSec = ComputeAdaptiveTurnRate(angleDiff, obstacleNearby, isParkingManeuver: true);
+                    transform.rotation = Quaternion.RotateTowards(transform.rotation, targetRot, maxDegPerSec * dt);
                 }
 
                 speed = effectiveSpeed;
@@ -1793,7 +1849,7 @@ namespace SmartCityTraffic.TrafficAI
                         speed = 3.8f;
                         acceleration = 1.0f;
                         currentLane.RegisterVehicle(this);
-                        UpdateTransformAndVisuals();
+                        UpdateTransformAndVisuals(0f, immediate: true);
                         return;
                     }
                     break;
