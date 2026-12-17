@@ -725,15 +725,15 @@ namespace SmartCityTraffic.Tests.EditMode
             Assert.IsNotNull(l0);
 
             JunctionConnector straightConn = FindPhaseConnector(j4b.phases[0], l0, TurnType.Straight);
-            JunctionConnector leftConn = FindPhaseConnector(j4b.phases[1], l0, TurnType.Left);
+            JunctionConnector rightConn = FindPhaseConnector(j4b.phases[1], l0, TurnType.Right);
             Assert.IsNotNull(straightConn);
-            Assert.IsNotNull(leftConn);
+            Assert.IsNotNull(rightConn);
 
             var vehicles = new List<StubRoutedRoadVehicle>();
             try
             {
                 float len = l0.TotalLength;
-                var headLeft = new StubRoutedRoadVehicle
+                var headRight = new StubRoutedRoadVehicle
                 {
                     VehicleId = 850,
                     DistanceAlongLane = len - 3.0f,
@@ -741,10 +741,10 @@ namespace SmartCityTraffic.Tests.EditMode
                     WaitSeconds = 0f,
                     IsStopped = true,
                     CurrentLane = l0,
-                    UpcomingConnector = leftConn
+                    UpcomingConnector = rightConn
                 };
-                l0.RegisterVehicle(headLeft);
-                vehicles.Add(headLeft);
+                l0.RegisterVehicle(headRight);
+                vehicles.Add(headRight);
 
                 float p1SoloScore = computePhaseScore(j4b, 1);
                 Assert.Greater(p1SoloScore, 0f);

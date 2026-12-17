@@ -13,7 +13,7 @@ namespace SmartCityTraffic.CameraSystem
         public const float DefaultMapOrthoSize = 144.0f;
         public const float MinMapOrthoSize = 25.0f;
         public const float MaxMapOrthoSize = 190.0f;
-        public static readonly Vector3 DefaultMapPosition = new Vector3(6.5f, 140.0f, 10.0f);
+        public static readonly Vector3 DefaultMapPosition = new Vector3(-34.0f, 140.0f, 10.0f);
         public static readonly Vector3 DefaultMapEuler = new Vector3(90.0f, 0.0f, 0.0f);
 
         public static readonly Vector3 DefaultOverviewPivot = new Vector3(0.0f, 0.0f, 4.0f);

@@ -138,6 +138,23 @@ namespace SmartCityTraffic.Tests.PlayMode
                 }
             }
 
+            VehicleAgent worstVeh = null;
+            IReadOnlyList<VehicleAgent> endActive = VehicleAgent.ActiveAgents;
+            for (int i = 0; i < endActive.Count; i++)
+            {
+                if (endActive[i] != null && (worstVeh == null || endActive[i].WaitSeconds > worstVeh.WaitSeconds))
+                {
+                    worstVeh = endActive[i];
+                }
+            }
+            if (worstVeh != null)
+            {
+                string loc = worstVeh.CurrentLane != null
+                    ? worstVeh.CurrentLane.laneId
+                    : (worstVeh.CurrentConnector != null ? worstVeh.CurrentConnector.connectorId : "parking/none");
+                TestContext.Out.WriteLine($"[Benchmark {mode} WorstActive] Veh#{worstVeh.VehicleId} wait={worstVeh.WaitSeconds:F2}s at {loc} (speed={worstVeh.Speed:F2})");
+            }
+
             onComplete?.Invoke(metrics.GetSnapshot());
         }
     }

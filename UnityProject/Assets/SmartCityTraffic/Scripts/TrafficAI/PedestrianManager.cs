@@ -55,6 +55,22 @@ namespace SmartCityTraffic.TrafficAI
             _instance = this;
         }
 
+        private void OnEnable()
+        {
+            _instance = this;
+            if (Application.isPlaying && _agents.Count == 0 && pedestrianContainer != null)
+            {
+                PedestrianAgent[] existing = pedestrianContainer.GetComponentsInChildren<PedestrianAgent>(false);
+                for (int i = 0; i < existing.Length; i++)
+                {
+                    if (existing[i] != null && !_agents.Contains(existing[i]))
+                    {
+                        _agents.Add(existing[i]);
+                    }
+                }
+            }
+        }
+
         private void OnDestroy()
         {
             if (_instance == this)

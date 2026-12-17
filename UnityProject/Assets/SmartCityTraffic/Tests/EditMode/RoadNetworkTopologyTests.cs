@@ -72,9 +72,9 @@ namespace SmartCityTraffic.Tests.EditMode
             Assert.AreEqual(14.0f, rb1.roundaboutRing.ringRadius, 0.01f);
 
             List<LaneSegment> arcs = rb1.roundaboutRing.circulatingArcs;
-            Assert.AreEqual(4, arcs.Count, "RB_1 must have 4 CCW circulating arcs.");
+            Assert.AreEqual(4, arcs.Count, "RB_1 must have 4 CW circulating arcs.");
 
-            string[] expectedIds = { "RB1_Arc_SE_N", "RB1_Arc_N_W", "RB1_Arc_W_SW", "RB1_Arc_SW_SE" };
+            string[] expectedIds = { "RB1_Arc_N_SE", "RB1_Arc_SE_SW", "RB1_Arc_SW_W", "RB1_Arc_W_N" };
             for (int i = 0; i < expectedIds.Length; i++)
             {
                 LaneSegment arc = arcs[i];
@@ -95,11 +95,11 @@ namespace SmartCityTraffic.Tests.EditMode
                     {
                         Vector2 prev = new Vector2(pts[p - 1].x - rb1.centerPosition.x, pts[p - 1].z - rb1.centerPosition.z);
                         float cross = prev.x * delta.y - prev.y * delta.x;
-                        Assert.Greater(cross, 0f, $"Arc '{arc.laneId}' must progress CCW around RB_1.");
+                        Assert.Less(cross, 0f, $"Arc '{arc.laneId}' must progress CW (Indian LHT) around RB_1.");
                     }
                 }
 
-                // Each arc must connect forward to the next CCW arc and to an exit road.
+                // Each arc must connect forward to the next CW arc and to an exit road.
                 LaneSegment expectedNextArc = arcs[(i + 1) % arcs.Count];
                 bool hasContinue = false;
                 bool hasExit = false;

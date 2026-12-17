@@ -22,7 +22,7 @@ namespace SmartCityTraffic.Editor
         public const string SceneAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity.unity";
         public const string MeshesAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity_Meshes.asset";
         private const string AutoRebuildVersionKey = "SmartCity_AutoRebuildVersion";
-        private const string CurrentLayoutVersion = "v15_safe_sidewalks_and_ped_avoidance";
+        private const string CurrentLayoutVersion = "v16_smooth_flow_and_parking";
 
         static SmartCitySceneRebuilder()
         {
@@ -102,7 +102,7 @@ namespace SmartCityTraffic.Editor
             spawner.vanBusPrefab = assets.vanBusPrefab;
             spawner.spawnRatePerMinute = 50.0f;
             spawner.rushHourActive = false;
-            spawner.maxActiveVehicles = 140;
+            spawner.maxActiveVehicles = 92;
             spawner.randomSeed = 42;
 
             // 5. Main Camera & CityCameraController
@@ -598,7 +598,7 @@ namespace SmartCityTraffic.Editor
                         Vector3 p2 = nextArm.rightPos;
                         float cornerDist = Vector3.Distance(new Vector3(p1.x, 0f, p1.z), new Vector3(p2.x, 0f, p2.z));
 
-                        if (node.nodeType == IntersectionType.Roundabout)
+                        if (node.intersectionType == IntersectionType.Roundabout)
                         {
                             // Multi-segment circular arc hugging the exact outer roundabout sidewalk centerline (zero road cutting!)
                             Vector3 d1 = p1 - nodeCenter; d1.y = 0f;

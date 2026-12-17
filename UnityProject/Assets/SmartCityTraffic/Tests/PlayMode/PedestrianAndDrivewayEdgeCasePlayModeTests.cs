@@ -63,7 +63,7 @@ namespace SmartCityTraffic.Tests.PlayMode
             // Locate roundabout RB_1 center for sidewalk containment check
             Vector3 rb1Center = Vector3.zero;
             bool foundRb1 = false;
-            IntersectionNode[] nodes = Object.FindObjectsByType<IntersectionNode>(FindObjectsSortMode.None);
+            IntersectionNode[] nodes = Object.FindObjectsByType<IntersectionNode>();
             for (int i = 0; i < nodes.Length; i++)
             {
                 if (nodes[i] != null && nodes[i].nodeId == "RB_1")

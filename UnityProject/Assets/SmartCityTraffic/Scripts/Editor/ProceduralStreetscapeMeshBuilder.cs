@@ -542,7 +542,7 @@ namespace SmartCityTraffic.Editor
                     AddLaneTurnArrow(markWhiteBuf, arrowPos, arrowTan, arrowRight, hasStraight, hasLeft, hasRight, MarkingY);
                 }
 
-                // Zebra crosswalk just past the stop bar (only for signalized intersections)
+                // Zebra crosswalk just past the stop bar (signalized) or just outside yield bar (RB_1)
                 if (node.isSignalized)
                 {
                     Vector3 xwalkCenter = endPos + endTan * 1.15f;
@@ -553,10 +553,20 @@ namespace SmartCityTraffic.Editor
                         AddCenteredOrientedQuad(markWhiteBuf, xwalkCenter + right * x, endTan, right, 0.42f, 2.35f, MarkingY);
                     }
                 }
+                else if (node.intersectionType == IntersectionType.Roundabout)
+                {
+                    Vector3 xwalkCenter = endPos - endTan * 2.25f;
+                    float span = lane.laneWidth - 0.25f;
+                    float startX = -span * 0.5f + 0.32f;
+                    for (float x = startX; x <= span * 0.5f - 0.25f; x += 0.85f)
+                    {
+                        AddCenteredOrientedQuad(markWhiteBuf, xwalkCenter + right * x, endTan, right, 0.42f, 2.10f, MarkingY);
+                    }
+                }
             }
 
-            // Also draw crosswalk stripes across outgoing lanes at signalized junctions so the whole road mouth is zebra-striped
-            if (node.isSignalized && node.outgoingLanes != null)
+            // Also draw crosswalk stripes across outgoing lanes at signalized junctions and RB_1 so every pedestrian crossing is zebra-striped
+            if ((node.isSignalized || node.intersectionType == IntersectionType.Roundabout) && node.outgoingLanes != null)
             {
                 for (int i = 0; i < node.outgoingLanes.Count; i++)
                 {
@@ -569,12 +579,15 @@ namespace SmartCityTraffic.Editor
                     Vector3 startPos = lane.StartPoint;
                     Vector3 startTan = FlatNormalized(lane.StartTangent);
                     Vector3 right = new Vector3(startTan.z, 0f, -startTan.x);
-                    Vector3 xwalkCenter = startPos - startTan * 1.15f;
+                    Vector3 xwalkCenter = node.isSignalized
+                        ? (startPos - startTan * 1.15f)
+                        : (startPos + startTan * 1.85f);
+                    float stripeLen = node.isSignalized ? 2.35f : 2.10f;
                     float span = lane.laneWidth - 0.25f;
                     float startX = -span * 0.5f + 0.32f;
                     for (float x = startX; x <= span * 0.5f - 0.25f; x += 0.85f)
                     {
-                        AddCenteredOrientedQuad(markWhiteBuf, xwalkCenter + right * x, startTan, right, 0.42f, 2.35f, MarkingY);
+                        AddCenteredOrientedQuad(markWhiteBuf, xwalkCenter + right * x, startTan, right, 0.42f, stripeLen, MarkingY);
                     }
                 }
             }

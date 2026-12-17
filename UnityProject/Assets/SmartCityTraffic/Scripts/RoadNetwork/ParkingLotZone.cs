@@ -143,7 +143,24 @@ namespace SmartCityTraffic.RoadNetwork
             out ParkingLotZone foundLot)
         {
             foundLot = null;
-            if (string.IsNullOrEmpty(laneId) || ActiveLots.Count == 0)
+            if (string.IsNullOrEmpty(laneId))
+            {
+                return false;
+            }
+
+            if (ActiveLots.Count == 0 && !Application.isPlaying)
+            {
+                ParkingLotZone[] sceneLots = UnityEngine.Object.FindObjectsByType<ParkingLotZone>();
+                for (int i = 0; i < sceneLots.Length; i++)
+                {
+                    if (sceneLots[i] != null && !ActiveLots.Contains(sceneLots[i]))
+                    {
+                        ActiveLots.Add(sceneLots[i]);
+                    }
+                }
+            }
+
+            if (ActiveLots.Count == 0)
             {
                 return false;
             }

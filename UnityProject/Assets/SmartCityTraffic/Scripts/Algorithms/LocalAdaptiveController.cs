@@ -220,7 +220,7 @@ namespace SmartCityTraffic.Algorithms
             float maxGreen = Mathf.Max(minGreen, currentPhase.maxGreen);
             if (anyOtherHasQueue)
             {
-                float cap = currentPhase.fixedGreenDuration <= 11.0f ? 9.5f : 15.0f;
+                float cap = currentPhase.fixedGreenDuration <= 11.0f ? 8.5f : 13.5f;
                 maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, cap));
             }
 
@@ -248,9 +248,9 @@ namespace SmartCityTraffic.Algorithms
                 bool maxOut = elapsed >= maxGreen - 1e-5f;
                 bool hardStarvationByWait = mostStarvedIdx >= 0 &&
                     (mostStarvedWait >= 41.0f ||
-                     _unservedSeconds[mostStarvedIdx] >= 18.0f ||
+                     _unservedSeconds[mostStarvedIdx] >= 16.0f ||
                      (activeQueue == 0 && activeMaxWait < 25.0f && mostStarvedWait >= 32.0f));
-                bool hardStarvationByUnserved = longestUnservedIdx >= 0 && longestUnservedWait >= 18.0f;
+                bool hardStarvationByUnserved = longestUnservedIdx >= 0 && longestUnservedWait >= 16.0f;
                 bool hardStarvation = hardStarvationByWait || hardStarvationByUnserved;
 
                 bool emptyQueueYield = activeQueue == 0 &&

@@ -73,6 +73,7 @@ namespace SmartCityTraffic.TrafficAI
         private int _waitingPedestriansCount;
         private float _waitElapsedSeconds;
         private float _pedPriorityTimer;
+        private float _pedPriorityCooldown;
         private MaterialPropertyBlock _mpb;
 
         public static IReadOnlyList<PedestrianCrosswalk> ActiveCrosswalks => AllActiveCrosswalks;
@@ -83,7 +84,7 @@ namespace SmartCityTraffic.TrafficAI
         public bool HasWaitingPedestrians => _waitingPedestriansCount > 0;
         public bool IsVehicleYieldRequired =>
             _activePedestriansInside > 0 ||
-            (_currentAspect == PedestrianSignalAspect.Walk && _waitingPedestriansCount > 0);
+            (_currentAspect == PedestrianSignalAspect.Walk && _waitingPedestriansCount > 0 && IsSafeToStepIntoCrosswalk());
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         public static void ClearStaticRegistries()
@@ -125,6 +126,14 @@ namespace SmartCityTraffic.TrafficAI
             if (_pedPriorityTimer > 0f)
             {
                 _pedPriorityTimer = Mathf.Max(0f, _pedPriorityTimer - dt);
+                if (_pedPriorityTimer <= 0f)
+                {
+                    _pedPriorityCooldown = 7.5f;
+                }
+            }
+            else if (_pedPriorityCooldown > 0f)
+            {
+                _pedPriorityCooldown = Mathf.Max(0f, _pedPriorityCooldown - dt);
             }
 
             UpdateSignalState(forceVisuals: false);
@@ -132,6 +141,10 @@ namespace SmartCityTraffic.TrafficAI
 
         public void RegisterWaitingPedestrian()
         {
+            if (!AllActiveCrosswalks.Contains(this))
+            {
+                AllActiveCrosswalks.Add(this);
+            }
             _waitingPedestriansCount++;
         }
 
@@ -146,6 +159,10 @@ namespace SmartCityTraffic.TrafficAI
 
         public void NotifyPedestrianEntered()
         {
+            if (!AllActiveCrosswalks.Contains(this))
+            {
+                AllActiveCrosswalks.Add(this);
+            }
             _activePedestriansInside++;
         }
 
@@ -349,8 +366,7 @@ namespace SmartCityTraffic.TrafficAI
 
             int nearbyVehicles = CountNearbyConflictingVehicles();
 
-            // Unsignalized crosswalk (e.g. RB_1): give pedestrians Green when traffic is light
-            // or they have waited >= 7 s, and never interrupt a heavy platoon unless capped.
+            // Unsignalized crosswalk (e.g. RB_1): alternate cleanly between traffic drain windows and pedestrian waves
             if (!isSignalized || signalController == null)
             {
                 if (_activePedestriansInside > 0)
@@ -358,9 +374,14 @@ namespace SmartCityTraffic.TrafficAI
                     return PedestrianSignalAspect.FlashingDontWalk;
                 }
 
-                bool grantPedPriority = nearbyVehicles <= 1 ||
-                                        (_waitingPedestriansCount >= 2 && nearbyVehicles <= 2) ||
-                                        _waitElapsedSeconds >= 7.0f;
+                if (_pedPriorityCooldown > 0f)
+                {
+                    return PedestrianSignalAspect.DontWalk;
+                }
+
+                bool grantPedPriority = nearbyVehicles == 0 ||
+                                        (nearbyVehicles <= 1 && _waitElapsedSeconds >= 3.0f) ||
+                                        _waitElapsedSeconds >= 9.0f;
                 if (grantPedPriority && IsSafeToStepIntoCrosswalk())
                 {
                     _pedPriorityTimer = pedPriorityWalkHoldSeconds;
@@ -428,22 +449,10 @@ namespace SmartCityTraffic.TrafficAI
                 }
             }
 
-            // Conflicting vehicle phase is active: arbitrate based on traffic load vs pedestrian wait!
+            // Conflicting vehicle phase is active (cars have GREEN): NEVER override a green vehicle signal!
+            // Pedestrians wait cleanly until the signal phase switches to the non-conflicting arm.
             if (conflictsWithActivePhase)
             {
-                // If vehicle traffic is light (<= 1 vehicle) OR pedestrians waited past max cap,
-                // grant a brief actuated pedestrian priority window once the crosswalk is clear.
-                bool overrideForPedestrians = _waitingPedestriansCount > 0 &&
-                                              ((nearbyVehicles == 0 && _waitElapsedSeconds >= 2.5f) ||
-                                               (nearbyVehicles <= 1 && _waitingPedestriansCount >= 2 && _waitElapsedSeconds >= 5.0f) ||
-                                               _waitElapsedSeconds >= maxPedestrianWaitSeconds);
-                if (overrideForPedestrians && IsSafeToStepIntoCrosswalk())
-                {
-                    _pedPriorityTimer = pedPriorityWalkHoldSeconds;
-                    _waitElapsedSeconds = 0f;
-                    return PedestrianSignalAspect.Walk;
-                }
-
                 return _activePedestriansInside > 0
                     ? PedestrianSignalAspect.FlashingDontWalk
                     : PedestrianSignalAspect.DontWalk;

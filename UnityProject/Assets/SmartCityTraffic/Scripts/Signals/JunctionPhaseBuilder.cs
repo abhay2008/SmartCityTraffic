@@ -73,20 +73,20 @@ namespace SmartCityTraffic.Signals
 
         private static List<SignalPhase> BuildJ4APhases(IntersectionNode node)
         {
-            // SPEC 4.6:
-            // Phase 0 EW_ThroughRight (W->E, W->S, E->W, E->N)
-            // Phase 1 EW_Left (W->N, E->S)
+            // Indian LHT conflict-free phasing:
+            // Phase 0 EW_ThroughLeft (W->E, W->N curb-side left, E->W, E->S curb-side left)
+            // Phase 1 EW_Right (W->S protected right, E->N protected right)
             // Phase 2 N_Approach (N->S, N->W, N->E)
-            var p0 = CreatePhase("J4_A_P0", "EW_ThroughRight", 16.0f);
+            var p0 = CreatePhase("J4_A_P0", "EW_ThroughLeft", 16.0f);
             AddMatchingConnectors(p0, node, "C_W_J4A", "C_J4A_J4B", TurnType.Straight);
-            AddMatchingConnectors(p0, node, "C_W_J4A", "Seg_Bypass_SW", TurnType.Right);
+            AddMatchingConnectors(p0, node, "C_W_J4A", "C_JT1_J4A", TurnType.Left);
             AddMatchingConnectors(p0, node, "C_J4A_J4B", "C_W_J4A", TurnType.Straight);
-            AddMatchingConnectors(p0, node, "C_J4A_J4B", "C_JT1_J4A", TurnType.Right);
+            AddMatchingConnectors(p0, node, "C_J4A_J4B", "Seg_Bypass_SW", TurnType.Left);
             p0.RebuildServedIncomingLanes();
 
-            var p1 = CreatePhase("J4_A_P1", "EW_Left", 10.0f);
-            AddMatchingConnectors(p1, node, "C_W_J4A", "C_JT1_J4A", TurnType.Left);
-            AddMatchingConnectors(p1, node, "C_J4A_J4B", "Seg_Bypass_SW", TurnType.Left);
+            var p1 = CreatePhase("J4_A_P1", "EW_Right", 10.0f);
+            AddMatchingConnectors(p1, node, "C_W_J4A", "Seg_Bypass_SW", TurnType.Right);
+            AddMatchingConnectors(p1, node, "C_J4A_J4B", "C_JT1_J4A", TurnType.Right);
             p1.RebuildServedIncomingLanes();
 
             var p2 = CreatePhase("J4_A_P2", "N_Approach", 10.0f);
@@ -100,37 +100,37 @@ namespace SmartCityTraffic.Signals
 
         private static List<SignalPhase> BuildJ4BPhases(IntersectionNode node)
         {
-            // SPEC 4.6 (with N_Left and S_Left separated so 1->2 fan-out left turns on angled J4_B stay >= 2.4 m clear):
-            // Phase 0 EW_ThroughRight (W->E, W->S, E->W, E->N)
-            // Phase 1 EW_Left (W->N, E->S)
-            // Phase 2 NS_ThroughRight (N->S, N->W, S->N, S->E)
-            // Phase 3 N_Left (N->E)
-            // Phase 4 S_Left (S->W)
-            var p0 = CreatePhase("J4_B_P0", "EW_ThroughRight", 16.0f);
+            // Indian LHT conflict-free phasing (with N_Right and S_Right separated for >= 2.4 m clearance):
+            // Phase 0 EW_ThroughLeft (W->E, W->N curb-side left, E->W, E->S curb-side left)
+            // Phase 1 EW_Right (W->S protected right, E->N protected right)
+            // Phase 2 NS_ThroughLeft (N->S, N->E curb-side left, S->N, S->W curb-side left)
+            // Phase 3 N_Right (N->W)
+            // Phase 4 S_Right (S->E)
+            var p0 = CreatePhase("J4_B_P0", "EW_ThroughLeft", 14.0f);
             AddMatchingConnectors(p0, node, "C_J4A_J4B", "C_J4B_J4C", TurnType.Straight);
-            AddMatchingConnectors(p0, node, "C_J4A_J4B", "C_J4B_JT2", TurnType.Right);
+            AddMatchingConnectors(p0, node, "C_J4A_J4B", "C_J4B_RB1", TurnType.Left);
             AddMatchingConnectors(p0, node, "C_J4B_J4C", "C_J4A_J4B", TurnType.Straight);
-            AddMatchingConnectors(p0, node, "C_J4B_J4C", "C_J4B_RB1", TurnType.Right);
+            AddMatchingConnectors(p0, node, "C_J4B_J4C", "C_J4B_JT2", TurnType.Left);
             p0.RebuildServedIncomingLanes();
 
-            var p1 = CreatePhase("J4_B_P1", "EW_Left", 10.0f);
-            AddMatchingConnectors(p1, node, "C_J4A_J4B", "C_J4B_RB1", TurnType.Left);
-            AddMatchingConnectors(p1, node, "C_J4B_J4C", "C_J4B_JT2", TurnType.Left);
+            var p1 = CreatePhase("J4_B_P1", "EW_Right", 7.5f);
+            AddMatchingConnectors(p1, node, "C_J4A_J4B", "C_J4B_JT2", TurnType.Right);
+            AddMatchingConnectors(p1, node, "C_J4B_J4C", "C_J4B_RB1", TurnType.Right);
             p1.RebuildServedIncomingLanes();
 
-            var p2 = CreatePhase("J4_B_P2", "NS_ThroughRight", 10.0f);
+            var p2 = CreatePhase("J4_B_P2", "NS_ThroughLeft", 9.5f);
             AddMatchingConnectors(p2, node, "C_J4B_RB1", "C_J4B_JT2", TurnType.Straight);
-            AddMatchingConnectors(p2, node, "C_J4B_RB1", "C_J4A_J4B", TurnType.Right);
+            AddMatchingConnectors(p2, node, "C_J4B_RB1", "C_J4B_J4C", TurnType.Left);
             AddMatchingConnectors(p2, node, "C_J4B_JT2", "C_J4B_RB1", TurnType.Straight);
-            AddMatchingConnectors(p2, node, "C_J4B_JT2", "C_J4B_J4C", TurnType.Right);
+            AddMatchingConnectors(p2, node, "C_J4B_JT2", "C_J4A_J4B", TurnType.Left);
             p2.RebuildServedIncomingLanes();
 
-            var p3 = CreatePhase("J4_B_P3", "N_Left", 10.0f);
-            AddMatchingConnectors(p3, node, "C_J4B_RB1", "C_J4B_J4C", TurnType.Left);
+            var p3 = CreatePhase("J4_B_P3", "N_Right", 6.5f);
+            AddMatchingConnectors(p3, node, "C_J4B_RB1", "C_J4A_J4B", TurnType.Right);
             p3.RebuildServedIncomingLanes();
 
-            var p4 = CreatePhase("J4_B_P4", "S_Left", 10.0f);
-            AddMatchingConnectors(p4, node, "C_J4B_JT2", "C_J4A_J4B", TurnType.Left);
+            var p4 = CreatePhase("J4_B_P4", "S_Right", 6.5f);
+            AddMatchingConnectors(p4, node, "C_J4B_JT2", "C_J4B_J4C", TurnType.Right);
             p4.RebuildServedIncomingLanes();
 
             return new List<SignalPhase> { p0, p1, p2, p3, p4 };

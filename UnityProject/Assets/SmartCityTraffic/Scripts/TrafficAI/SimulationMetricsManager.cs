@@ -287,8 +287,11 @@ namespace SmartCityTraffic.TrafficAI
                     activeMaxWait = w;
                 }
 
-                speedSum += v.Speed;
-                validCount++;
+                if (!v.IsParked)
+                {
+                    speedSum += v.Speed;
+                    validCount++;
+                }
             }
 
             avgSpeed = validCount > 0 ? speedSum / validCount : 0f;

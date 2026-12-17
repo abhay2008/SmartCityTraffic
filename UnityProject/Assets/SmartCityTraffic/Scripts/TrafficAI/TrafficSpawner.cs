@@ -22,7 +22,7 @@ namespace SmartCityTraffic.TrafficAI
         public float spawnRatePerMinute = 50.0f;
         public bool rushHourActive;
         public float rushHourMultiplier = 1.85f;
-        public int maxActiveVehicles = 140;
+        public int maxActiveVehicles = 92;
         public int randomSeed = 42;
 
         [Header("Execution Mode")]
@@ -48,6 +48,11 @@ namespace SmartCityTraffic.TrafficAI
 
         private void Awake()
         {
+            // Enforce anti-gridlock cap even if an older scene serialized a higher value (e.g., 140)
+            if (maxActiveVehicles > 96)
+            {
+                maxActiveVehicles = 92;
+            }
             EnsureInitialized();
         }
 
@@ -332,8 +337,14 @@ namespace SmartCityTraffic.TrafficAI
 
         private static bool HasSafeEntryClearance(LaneSegment lane, float newVehicleLength)
         {
+            // Anti-gridlock entry gating: pause feeding an entry lane that is already >= 72% full
+            if (lane.GetOccupancy() >= 0.72f)
+            {
+                return false;
+            }
+
             float spawnNosePos = newVehicleLength + 0.6f;
-            float requiredClearance = spawnNosePos + 2.4f;
+            float requiredClearance = spawnNosePos + 2.6f;
 
             IReadOnlyList<IRoadVehicle> vehicles = lane.Vehicles;
             for (int i = 0; i < vehicles.Count; i++)

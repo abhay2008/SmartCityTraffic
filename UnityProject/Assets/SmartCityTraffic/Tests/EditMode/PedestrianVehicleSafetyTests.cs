@@ -61,7 +61,7 @@ namespace SmartCityTraffic.Tests.EditMode
             lane.speedLimit = speedLimit;
             lane.laneWidth = 3.5f;
             lane.isOneWay = true;
-            lane.SetSampledPoints(new[] { start, Vector3.Lerp(start, end, 0.5f), end });
+            lane.InitializeGeometry(new[] { start, Vector3.Lerp(start, end, 0.5f), end });
             return lane;
         }
 
@@ -247,7 +247,7 @@ namespace SmartCityTraffic.Tests.EditMode
                 float ang = (i / (float)segs) * (Mathf.PI * 0.5f);
                 pts[i] = new Vector3(20f - Mathf.Cos(ang) * 20f, 0f, Mathf.Sin(ang) * 20f);
             }
-            curvedLane.SetSampledPoints(pts);
+            curvedLane.InitializeGeometry(pts);
 
             VehicleAgent veh = CreateTestVehicle(7, curvedLane, 4.0f, 10.0f);
 
@@ -486,10 +486,12 @@ namespace SmartCityTraffic.Tests.EditMode
             PedestrianNetwork net = netGo.AddComponent<PedestrianNetwork>();
             int n0 = net.AddNode(new Vector3(-4.0f, 0.14f, 0f));
             int n1 = net.AddNode(new Vector3(4.0f, 0.14f, 0f));
-            int n2 = net.AddNode(new Vector3(24.0f, 0.14f, 0f));
+            int n2 = net.AddNode(new Vector3(120.0f, 0.14f, 0f), isPoi: true, poiLabel: "FarSidewalk");
+            int n3 = net.AddNode(new Vector3(220.0f, 0.14f, 0f), isPoi: true, poiLabel: "FarSidewalkEnd");
             net.crosswalks.Add(cw);
             net.AddEdge(n0, n1, isCrosswalk: true, crosswalkIndex: 0);
             net.AddEdge(n1, n2, isCrosswalk: false);
+            net.AddEdge(n2, n3, isCrosswalk: false);
             net.BuildEdgeLookup();
 
             PedestrianAgent ped = CreateTestPedestrian(62, net, n0);
@@ -632,13 +634,13 @@ namespace SmartCityTraffic.Tests.EditMode
                 }
             };
 
-            // Pick deterministic vehicleId that passes TryInitiateParking's (hash % 100 < 40) check
+            // Pick deterministic vehicleId that passes TryInitiateParking's (hash % 100 < 20) check
             int parkingVehId = 1;
             int lotHash = lot.lotId.GetHashCode();
             for (int candidate = 1; candidate < 200; candidate++)
             {
                 int h = (candidate * 37 + lotHash) & 0x7FFFFFFF;
-                if (h % 100 < 40)
+                if (h % 100 < 20)
                 {
                     parkingVehId = candidate;
                     break;

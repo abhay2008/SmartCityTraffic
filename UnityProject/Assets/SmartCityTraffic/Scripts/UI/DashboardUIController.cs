@@ -101,10 +101,14 @@ namespace SmartCityTraffic.UI
         private void OnEnable()
         {
             _listenersWired = false;
+            _cameraEventsSubscribed = false;
+            ResolveSceneReferences();
             if (HasAllUiReferencesWired())
             {
                 EnsureEventSystemExists();
                 WireControlListeners();
+                SubscribeExternalEvents();
+                SyncControlsFromSimulation();
             }
         }
 

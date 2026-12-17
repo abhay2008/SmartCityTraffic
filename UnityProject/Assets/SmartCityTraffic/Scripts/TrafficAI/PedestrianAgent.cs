@@ -29,8 +29,8 @@ namespace SmartCityTraffic.TrafficAI
         private const float RelaxationTimeTau = 0.40f;
         private const float PedRepulsionStrengthA = 3.2f;
         private const float PedRepulsionRangeB = 0.42f;
-        private const float PersonalRadius = 0.36f;
-        private const float HardSeparationDist = 0.70f;
+        private const float PersonalRadius = 0.38f;
+        private const float HardSeparationDist = 0.80f;
         private const float MaxSocialAccel = 8.0f;
         private const float MaxSidewalkLateralDev = 0.58f;
 
@@ -102,6 +102,18 @@ namespace SmartCityTraffic.TrafficAI
             }
         }
 
+        private void OnEnable()
+        {
+            if (_mpb == null)
+            {
+                _mpb = new MaterialPropertyBlock();
+            }
+            if (!AllActivePedestrians.Contains(this))
+            {
+                AllActivePedestrians.Add(this);
+            }
+        }
+
         private void OnDestroy()
         {
             ClearWaitingCrosswalk();
@@ -111,6 +123,10 @@ namespace SmartCityTraffic.TrafficAI
 
         public void Initialize(int id, PedestrianNetwork network, int startNodeId, int seed)
         {
+            if (!AllActivePedestrians.Contains(this))
+            {
+                AllActivePedestrians.Add(this);
+            }
             _pedestrianId = id;
             _network = network;
             _rng = new System.Random(seed);
@@ -159,9 +175,48 @@ namespace SmartCityTraffic.TrafficAI
             torsoRenderer.SetPropertyBlock(_mpb);
         }
 
+        private bool EnsureRuntimeDependencies()
+        {
+            if (_network == null)
+            {
+                _network = Object.FindAnyObjectByType<PedestrianNetwork>();
+            }
+
+            if (_network == null || _network.nodes == null || _network.nodes.Count < 2)
+            {
+                return false;
+            }
+
+            if (_rng == null)
+            {
+                _rng = new System.Random(108 + _pedestrianId * 31 + Mathf.Abs(name.GetHashCode()));
+            }
+
+            if (_currentNodeId < 0 || _currentNodeId >= _network.nodes.Count)
+            {
+                int bestNode = 0;
+                float bestDistSq = float.MaxValue;
+                Vector3 pos = transform.position;
+                for (int i = 0; i < _network.nodes.Count; i++)
+                {
+                    Vector3 diff = _network.nodes[i].position - pos;
+                    diff.y = 0f;
+                    float dSq = diff.sqrMagnitude;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestNode = i;
+                    }
+                }
+                _currentNodeId = bestNode;
+            }
+
+            return true;
+        }
+
         public void StepAgent(float dt)
         {
-            if (_network == null || dt <= 0f || _network.nodes.Count < 2)
+            if (dt <= 0f || !EnsureRuntimeDependencies())
             {
                 return;
             }
@@ -184,6 +239,7 @@ namespace SmartCityTraffic.TrafficAI
                 _dwellTimer -= dt;
                 _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 4.0f * dt);
                 ResolveHardPedestrianOverlap(false, transform.position, Vector3.forward, Vector3.right, 0f);
+                ResolveHardVehicleClearance();
                 UpdateStrideAnimation(dt);
                 if (_dwellTimer <= 0f && (_path.Count < 2 || _pathStepIndex >= _path.Count))
                 {
@@ -241,39 +297,52 @@ namespace SmartCityTraffic.TrafficAI
                     {
                         SetMood(PedestrianMood.Neutral);
                     }
-                    Vector3 waitSpot = fromPos - segDir * 0.55f + segRight * (_lateralOffset * 0.85f);
+                    // Stand calmly in a sidewalk-contained 2x6 staggered column behind the curb (never spills laterally into road)
+                    int queueCol = _pedestrianId % 2;
+                    int queueRow = (_pedestrianId / 2) % 6;
+                    float backDist = 0.85f + queueRow * 0.82f;
+                    float latSpread = (queueCol == 0 ? -0.34f : 0.34f) + (_lateralOffset * 0.12f);
+                    Vector3 waitSpot = fromPos - segDir * backDist + segRight * latSpread;
                     waitSpot.y = fromPos.y;
                     Vector3 toWait = waitSpot - transform.position;
                     toWait.y = 0f;
+                    float distToWait = toWait.magnitude;
 
-                    Vector3 waitRepulsion = ComputePedestrianRepulsion(transform.position, segDir) * 0.45f;
-                    if (toWait.magnitude > 0.22f)
+                    if (distToWait > 0.32f)
                     {
-                        Vector3 desiredVel = toWait.normalized * Mathf.Min(1.0f, toWait.magnitude * 1.8f);
+                        Vector3 waitRepulsion = ComputePedestrianRepulsion(transform.position, segDir) * 0.25f;
+                        Vector3 desiredVel = (toWait / distToWait) * Mathf.Min(1.05f, distToWait * 1.6f);
                         _velocity = Vector3.MoveTowards(_velocity, desiredVel, 4.5f * dt) + waitRepulsion * dt;
                     }
                     else
                     {
-                        _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 6.0f * dt) + waitRepulsion * dt;
+                        // Settled in waiting slot: damp smoothly to zero so waiting crowds don't jitter
+                        _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 8.0f * dt);
                     }
                     _velocity.y = 0f;
-                    if (_velocity.sqrMagnitude > 1.2f * 1.2f)
+                    if (_velocity.sqrMagnitude > 1.15f * 1.15f)
                     {
-                        _velocity = _velocity.normalized * 1.2f;
+                        _velocity = _velocity.normalized * 1.15f;
                     }
 
                     Vector3 nextWaitPos = transform.position + _velocity * dt;
-                    // Never allow waiting crowd pressure to push someone forward off the curb onto the crosswalk!
+                    // Never allow waiting crowd pressure to push someone forward off the curb or laterally into adjacent traffic!
                     Vector3 relFrom = nextWaitPos - fromPos;
                     relFrom.y = 0f;
                     float fwdIntoRoad = Vector3.Dot(relFrom, segDir);
-                    if (fwdIntoRoad > -0.25f)
+                    if (fwdIntoRoad > -0.45f)
                     {
-                        nextWaitPos -= segDir * (fwdIntoRoad + 0.25f);
+                        nextWaitPos -= segDir * (fwdIntoRoad + 0.45f);
+                    }
+                    float latFromCurb = Vector3.Dot(nextWaitPos - fromPos, segRight);
+                    if (Mathf.Abs(latFromCurb) > 0.52f)
+                    {
+                        nextWaitPos -= segRight * (latFromCurb - Mathf.Sign(latFromCurb) * 0.52f);
                     }
                     nextWaitPos.y = Mathf.MoveTowards(nextWaitPos.y, fromPos.y, 2.2f * dt);
                     transform.position = nextWaitPos;
-                    ResolveHardPedestrianOverlap(false, fromPos - segDir * 0.55f, segDir, segRight, 0.35f, clampBackOfCurb: true, curbAnchor: fromPos);
+                    ResolveHardPedestrianOverlap(false, fromPos - segDir * backDist, segDir, segRight, 0.35f, clampBackOfCurb: true, curbAnchor: fromPos);
+                    ResolveHardVehicleClearance();
 
                     // Face across the crosswalk toward the opposite pedestrian light
                     Quaternion waitRot = Quaternion.LookRotation(segDir, Vector3.up);
@@ -397,6 +466,7 @@ namespace SmartCityTraffic.TrafficAI
 
             // Hard kinematic non-penetration pass so pedestrians never clip through each other
             ResolveHardPedestrianOverlap(!_isCrossing && segLen > 0.25f, fromPos, segDir, segRight, segLen);
+            ResolveHardVehicleClearance();
 
             if (_velocity.sqrMagnitude > 0.04f)
             {
@@ -546,13 +616,83 @@ namespace SmartCityTraffic.TrafficAI
                 Vector3 relCurb = myPos - curbAnchor;
                 relCurb.y = 0f;
                 float fwdIntoRoad = Vector3.Dot(relCurb, segDir);
-                if (fwdIntoRoad > -0.25f)
+                if (fwdIntoRoad > -0.45f)
                 {
-                    myPos -= segDir * (fwdIntoRoad + 0.25f);
+                    myPos -= segDir * (fwdIntoRoad + 0.45f);
+                }
+                float latFromCurb = Vector3.Dot(myPos - curbAnchor, segRight);
+                if (Mathf.Abs(latFromCurb) > 0.56f)
+                {
+                    myPos -= segRight * (latFromCurb - Mathf.Sign(latFromCurb) * 0.56f);
                 }
             }
 
             transform.position = myPos;
+        }
+
+        private void ResolveHardVehicleClearance()
+        {
+            IReadOnlyList<VehicleAgent> vehicles = VehicleAgent.ActiveAgents;
+            if (vehicles == null || vehicles.Count == 0)
+            {
+                return;
+            }
+
+            Vector3 myPos = transform.position;
+            bool modified = false;
+
+            for (int i = 0; i < vehicles.Count; i++)
+            {
+                VehicleAgent v = vehicles[i];
+                if (v == null || v.IsCompleted)
+                {
+                    continue;
+                }
+
+                Vector3 vPos = v.transform.position;
+                Vector3 delta = myPos - vPos;
+                delta.y = 0f;
+                if (delta.sqrMagnitude > 30.0f)
+                {
+                    continue;
+                }
+
+                Vector3 vFwd = v.transform.forward;
+                vFwd.y = 0f;
+                if (vFwd.sqrMagnitude < 1e-5f)
+                {
+                    continue;
+                }
+                vFwd.Normalize();
+                Vector3 vRight = new Vector3(vFwd.z, 0f, -vFwd.x);
+
+                float fwd = Vector3.Dot(delta, vFwd);
+                float lat = Vector3.Dot(delta, vRight);
+                float halfLen = v.Length * 0.5f + 0.30f;
+                float halfWid = v.Width * 0.5f + 0.30f;
+
+                if (Mathf.Abs(fwd) < halfLen && Mathf.Abs(lat) < halfWid)
+                {
+                    float penLat = halfWid - Mathf.Abs(lat);
+                    float penFwd = halfLen - Mathf.Abs(fwd);
+                    if (penLat <= penFwd)
+                    {
+                        float sign = lat >= 0f ? 1f : -1f;
+                        myPos += vRight * (sign * (penLat + 0.06f));
+                    }
+                    else
+                    {
+                        float sign = fwd >= 0f ? 1f : -1f;
+                        myPos += vFwd * (sign * (penFwd + 0.06f));
+                    }
+                    modified = true;
+                }
+            }
+
+            if (modified)
+            {
+                transform.position = myPos;
+            }
         }
 
         private Vector3 ComputeVehicleAvoidance(Vector3 myPos, Vector3 walkDir)
@@ -724,7 +864,7 @@ namespace SmartCityTraffic.TrafficAI
 
         private void PickNextDestination()
         {
-            if (_network == null || _network.nodes.Count < 2)
+            if (!EnsureRuntimeDependencies())
             {
                 return;
             }
