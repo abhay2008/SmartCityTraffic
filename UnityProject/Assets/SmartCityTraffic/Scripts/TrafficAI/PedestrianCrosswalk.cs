@@ -200,6 +200,11 @@ namespace SmartCityTraffic.TrafficAI
 
         public bool CanPedestrianStartCrossingNow()
         {
+            if (_currentAspect != PedestrianSignalAspect.Walk)
+            {
+                return false;
+            }
+
             if (isSignalized && signalController != null)
             {
                 if (_waitingPedestriansCount <= 0)
@@ -215,7 +220,7 @@ namespace SmartCityTraffic.TrafficAI
                 return IsConcurrentWalkWindowOpen();
             }
 
-            return _currentAspect == PedestrianSignalAspect.Walk;
+            return true;
         }
 
         private bool IsConcurrentWalkWindowOpen()
@@ -237,9 +242,9 @@ namespace SmartCityTraffic.TrafficAI
             }
 
             float clearanceTime = Mathf.Clamp(
-                crossingLength / Mathf.Max(1.35f, designWalkingSpeedMps),
-                minClearanceSeconds,
-                Mathf.Min(maxClearanceSeconds, 4.2f));
+                crossingLength / Mathf.Max(1.05f, designWalkingSpeedMps),
+                Mathf.Max(4.0f, minClearanceSeconds),
+                Mathf.Max(6.5f, maxClearanceSeconds));
             PhaseStatusSnapshot snapshot = signalController.GetStatusSnapshot();
             return snapshot.remainingOrTargetSeconds > clearanceTime;
         }

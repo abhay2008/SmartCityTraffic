@@ -314,14 +314,21 @@ namespace SmartCityTraffic.TrafficAI
                 // Register as waiting near the crosswalk curb so the actuated signal detects us
                 SetWaitingCrosswalk(crosswalk);
 
-                // Refresh crosswalk aspect immediately so pedestrians never step off on a 1-frame stale Walk light
+                // Refresh crosswalk aspect immediately so the visible light and logic stay in lockstep
                 crosswalk.UpdateSignalState(forceVisuals: false);
-                bool lightIsGreen = crosswalk.CanPedestrianStartCrossingNow();
-                bool roadIsSafe = lightIsGreen && crosswalk.IsSafeToStepIntoCrosswalk();
+                bool lightIsGreen = crosswalk.CurrentAspect == PedestrianSignalAspect.Walk &&
+                                    crosswalk.CanPedestrianStartCrossingNow();
+                Vector3 relCurbCheck = transform.position - fromPos;
+                relCurbCheck.y = 0f;
+                float fwdFromCurb = Vector3.Dot(relCurbCheck, segDir);
+                float latFromCurbCheck = Mathf.Abs(Vector3.Dot(relCurbCheck, segRight));
+                bool atCurbEdge = fwdFromCurb >= -1.25f && latFromCurbCheck <= 1.15f;
+                bool roadIsSafe = lightIsGreen && atCurbEdge && crosswalk.IsSafeToStepIntoCrosswalk();
 
                 if (!roadIsSafe)
                 {
-                    // Stand safely back on the sidewalk behind the curb edge while waiting for Green + clear road
+                    // Stand safely back on the sidewalk behind the curb edge while waiting for Green + clear road.
+                    // When light is already Green, walk smoothly up to the curb edge instead of sitting 5m back!
                     _isWaitingAtSignal = true;
                     _currentCrossingWaitSeconds += dt;
                     _moodDecayTimerSeconds = 0f;
@@ -333,10 +340,11 @@ namespace SmartCityTraffic.TrafficAI
                     {
                         SetMood(PedestrianMood.Neutral);
                     }
-                    // Stand calmly in a sidewalk-contained 2x6 staggered column behind the curb (never spills laterally into road)
                     int queueCol = _pedestrianId % 2;
                     int queueRow = (_pedestrianId / 2) % 6;
-                    float backDist = 0.85f + queueRow * 0.82f;
+                    float backDist = lightIsGreen
+                        ? 0.60f
+                        : (0.85f + queueRow * 0.82f);
                     float latSpread = (queueCol == 0 ? -0.34f : 0.34f) + (_lateralOffset * 0.12f);
                     Vector3 waitSpot = fromPos - segDir * backDist + segRight * latSpread;
                     waitSpot.y = fromPos.y;
@@ -344,11 +352,12 @@ namespace SmartCityTraffic.TrafficAI
                     toWait.y = 0f;
                     float distToWait = toWait.magnitude;
 
-                    if (distToWait > 0.32f)
+                    if (distToWait > 0.25f)
                     {
                         Vector3 waitRepulsion = ComputePedestrianRepulsion(transform.position, segDir) * 0.25f;
-                        Vector3 desiredVel = (toWait / distToWait) * Mathf.Min(1.05f, distToWait * 1.6f);
-                        _velocity = Vector3.MoveTowards(_velocity, desiredVel, 4.5f * dt) + waitRepulsion * dt;
+                        float moveSpeed = lightIsGreen ? _baseDesiredSpeed : Mathf.Min(1.05f, distToWait * 1.6f);
+                        Vector3 desiredVel = (toWait / distToWait) * moveSpeed;
+                        _velocity = Vector3.MoveTowards(_velocity, desiredVel, 5.0f * dt) + waitRepulsion * dt;
                     }
                     else
                     {
@@ -356,9 +365,10 @@ namespace SmartCityTraffic.TrafficAI
                         _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 8.0f * dt);
                     }
                     _velocity.y = 0f;
-                    if (_velocity.sqrMagnitude > 1.15f * 1.15f)
+                    float maxWaitSpeed = lightIsGreen ? _baseDesiredSpeed * 1.15f : 1.15f;
+                    if (_velocity.sqrMagnitude > maxWaitSpeed * maxWaitSpeed)
                     {
-                        _velocity = _velocity.normalized * 1.15f;
+                        _velocity = _velocity.normalized * maxWaitSpeed;
                     }
 
                     Vector3 nextWaitPos = transform.position + _velocity * dt;
@@ -387,7 +397,7 @@ namespace SmartCityTraffic.TrafficAI
                     return;
                 }
 
-                // Signal is GREEN and road is clear -> step off the curb and cross!
+                // Signal is GREEN, pedestrian is at the curb edge, and road is clear -> step off the curb and cross!
                 if (_currentCrossingWaitSeconds < 3.5f)
                 {
                     SetMood(PedestrianMood.Happy);
@@ -406,6 +416,24 @@ namespace SmartCityTraffic.TrafficAI
                 ClearWaitingCrosswalk();
                 _isWaitingAtSignal = false;
                 EnterCrosswalk(crosswalk);
+            }
+            else if (crosswalk != null && _isCrossing)
+            {
+                // Safety abort: if the light turned Red or Flashing before this pedestrian actually stepped off the curb,
+                // stop safely on the sidewalk instead of entering the intersection on Red!
+                crosswalk.UpdateSignalState(forceVisuals: false);
+                Vector3 relCurb = transform.position - fromPos;
+                relCurb.y = 0f;
+                float fwdFromCurb = Vector3.Dot(relCurb, segDir);
+                if (fwdFromCurb < 0.05f && crosswalk.CurrentAspect != PedestrianSignalAspect.Walk)
+                {
+                    ExitActiveCrosswalk();
+                    SetWaitingCrosswalk(crosswalk);
+                    _isWaitingAtSignal = true;
+                    _velocity = Vector3.MoveTowards(_velocity, Vector3.zero, 8.0f * dt);
+                    UpdateStrideAnimation(dt);
+                    return;
+                }
             }
             else
             {

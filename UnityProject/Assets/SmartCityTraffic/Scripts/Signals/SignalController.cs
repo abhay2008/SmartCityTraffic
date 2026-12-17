@@ -19,10 +19,10 @@ namespace SmartCityTraffic.Signals
         public const float DefaultMaxGreen = 28.0f;
         public const float DefaultAmberDuration = 2.5f;
         public const float DefaultAllRedDuration = 1.2f;
-        public const float DefaultPedestrianWalkWindow = 3.0f;
-        public const float DefaultPedestrianMinimumPhase = 0.5f;
-        public const float DefaultPedestrianPhaseMinInterval = 22.0f;
-        public const float DefaultPedestrianMaxClearanceHold = 10.0f;
+        public const float DefaultPedestrianWalkWindow = 5.5f;
+        public const float DefaultPedestrianMinimumPhase = 2.0f;
+        public const float DefaultPedestrianPhaseMinInterval = 15.0f;
+        public const float DefaultPedestrianMaxClearanceHold = 12.0f;
 
         [Header("Junction & Phase Plan")]
         public IntersectionNode intersectionNode;
