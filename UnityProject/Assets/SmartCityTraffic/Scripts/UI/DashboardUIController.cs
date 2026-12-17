@@ -134,6 +134,80 @@ namespace SmartCityTraffic.UI
                 EnsureEventSystemExists();
             }
 
+            if (Input.GetKeyDown(KeyCode.Alpha1))
+            {
+                SetTimeScale(0.5f);
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha2))
+            {
+                SetTimeScale(1.0f);
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha3))
+            {
+                SetTimeScale(2.0f);
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha4))
+            {
+                SetTimeScale(4.0f);
+            }
+            else if (Input.GetKeyDown(KeyCode.R))
+            {
+                HandleRushHourToggled();
+            }
+            else if (Input.GetKeyDown(KeyCode.M))
+            {
+                HandleSpawnRateChanged(120f);
+                if (spawnRateSlider != null)
+                {
+                    spawnRateSlider.SetValueWithoutNotify(120f);
+                }
+                SetRushHour(true);
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha5))
+            {
+                OnJumpToJunctionClicked("J4_A");
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha6))
+            {
+                OnJumpToJunctionClicked("J4_B");
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha7))
+            {
+                OnJumpToJunctionClicked("J4_C");
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha8))
+            {
+                OnJumpToJunctionClicked("JT_1");
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha9))
+            {
+                OnJumpToJunctionClicked("JT_2");
+            }
+            else if (Input.GetKeyDown(KeyCode.Alpha0))
+            {
+                OnJumpToJunctionClicked("RB_1");
+            }
+            else if (Input.GetKeyDown(KeyCode.O))
+            {
+                HandleOverviewButtonClicked();
+            }
+            else if (Input.GetKeyDown(KeyCode.F))
+            {
+                SelectControlMode(ControlMode.FixedTime);
+            }
+            else if (Input.GetKeyDown(KeyCode.L))
+            {
+                SelectControlMode(ControlMode.LocalAdaptive);
+            }
+            else if (Input.GetKeyDown(KeyCode.N))
+            {
+                SelectControlMode(ControlMode.NetworkedSmart);
+            }
+            else if (Input.GetKeyDown(KeyCode.X))
+            {
+                HandleResetMetricsClicked();
+            }
+
             if (Time.unscaledTime - _lastRefreshUnscaledTime >= 0.10f)
             {
                 RefreshTelemetry();
@@ -926,7 +1000,8 @@ namespace SmartCityTraffic.UI
         private static void ConfigureCanvas(Canvas canvas)
         {
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.pixelPerfect = true;
+            // Disable pixelPerfect for SDF text on Retina / QHD / scaled Game Views
+            canvas.pixelPerfect = false;
             canvas.sortingOrder = 10;
 
             CanvasScaler scaler = canvas.GetComponent<CanvasScaler>();
@@ -939,6 +1014,7 @@ namespace SmartCityTraffic.UI
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
             scaler.matchWidthOrHeight = 0.5f;
+            scaler.referencePixelsPerUnit = 100f;
             scaler.dynamicPixelsPerUnit = 2.0f;
 
             GraphicRaycaster raycaster = canvas.GetComponent<GraphicRaycaster>();

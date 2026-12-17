@@ -257,7 +257,7 @@ namespace SmartCityTraffic.Algorithms
             float maxGreen = Mathf.Max(minGreen, currentPhase.maxGreen);
             if (anyOtherHasQueue)
             {
-                float cap = currentPhase.fixedGreenDuration <= 11.0f ? 8.5f : 13.5f;
+                float cap = currentPhase.fixedGreenDuration <= 11.0f ? 10.5f : 16.0f;
                 maxGreen = Mathf.Max(minGreen, Mathf.Min(maxGreen, cap));
             }
 
@@ -283,17 +283,18 @@ namespace SmartCityTraffic.Algorithms
             else
             {
                 bool maxOut = elapsed >= maxGreen - 1e-5f;
+                float mostStarvedUnserved = mostStarvedIdx >= 0 ? _unservedSeconds[mostStarvedIdx] : 0f;
                 bool hardStarvationByWait = mostStarvedIdx >= 0 &&
-                    (mostStarvedWait >= 36.0f ||
-                     _unservedSeconds[mostStarvedIdx] >= 17.0f ||
-                     (activeQueue == 0 && activeMaxWait < 25.0f && mostStarvedWait >= 30.0f));
-                bool hardStarvationByUnserved = longestUnservedIdx >= 0 && longestUnservedWait >= 17.0f;
+                    ((mostStarvedWait >= 36.0f && mostStarvedUnserved >= 12.0f) ||
+                     mostStarvedUnserved >= 18.0f ||
+                     (activeQueue == 0 && activeMaxWait < 25.0f && mostStarvedWait >= 30.0f && mostStarvedUnserved >= 6.0f));
+                bool hardStarvationByUnserved = longestUnservedIdx >= 0 && longestUnservedWait >= 18.0f;
                 bool hardStarvation = hardStarvationByWait || hardStarvationByUnserved;
 
                 bool activeDownstreamBlocked = IsPhaseDownstreamBlocked(currentPhase, incomingMessages, myNodeId);
                 bool downstreamBlockedSkip = false;
                 int unblockedTargetIdx = -1;
-                if (elapsed >= Mathf.Max(minGreen, 5.5f) - 1e-5f && activeDownstreamBlocked)
+                if (elapsed >= minGreen - 1e-5f && activeDownstreamBlocked)
                 {
                     unblockedTargetIdx = FindBestUnblockedCompetingPhase(
                         controller,
@@ -1341,7 +1342,7 @@ namespace SmartCityTraffic.Algorithms
 
                 float occ = LocalAdaptiveController.ReadLaneTelemetry(c.outgoingLane).occupancy;
                 float reportedOcc = GetReportedDownstreamOccupancy(incomingMessages, myNodeId, c.outgoingLane);
-                if (Mathf.Max(occ, reportedOcc) < 0.88f)
+                if (Mathf.Max(occ, reportedOcc) < 0.82f)
                 {
                     return false;
                 }

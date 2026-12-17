@@ -78,11 +78,11 @@ namespace SmartCityTraffic.UI
                 return _cachedRoundedSprite;
             }
 
-            const int size = 64;
-            const float radius = 10f;
+            const int size = 256;
+            const float radius = 36f;
             Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
             {
-                name = "HUD_RoundedRect_64",
+                name = "HUD_RoundedRect_256",
                 filterMode = FilterMode.Bilinear,
                 wrapMode = TextureWrapMode.Clamp,
                 hideFlags = HideFlags.HideAndDontSave
@@ -111,7 +111,7 @@ namespace SmartCityTraffic.UI
                 100f,
                 0u,
                 SpriteMeshType.FullRect,
-                new Vector4(12f, 12f, 12f, 12f));
+                new Vector4(44f, 44f, 44f, 44f));
             _cachedRoundedSprite.hideFlags = HideFlags.HideAndDontSave;
             return _cachedRoundedSprite;
         }
@@ -131,10 +131,24 @@ namespace SmartCityTraffic.UI
             Text[] texts = root.GetComponentsInChildren<Text>(true);
             for (int i = 0; i < texts.Length; i++)
             {
-                if (texts[i] != null && font != null)
+                Text t = texts[i];
+                if (t == null)
                 {
-                    texts[i].font = font;
+                    continue;
                 }
+
+                if (font != null)
+                {
+                    t.font = font;
+                }
+
+                // Upgrade tiny serialized inspector labels to crisp readable floor
+                if (t.fontSize > 0 && t.fontSize < 13)
+                {
+                    t.fontSize = 13;
+                }
+
+                CrispSdfTextProxy.AttachOrRefresh(t);
             }
 
             Sprite rounded = GetRoundedSprite();
@@ -142,11 +156,12 @@ namespace SmartCityTraffic.UI
             for (int i = 0; i < images.Length; i++)
             {
                 Image img = images[i];
-                if (img != null && img.sprite == null && rounded != null && img.color.a > 0.05f)
+                if (img != null && rounded != null && img.color.a > 0.05f &&
+                    (img.sprite == null || img.sprite.name.StartsWith("HUD_RoundedRect")))
                 {
                     img.sprite = rounded;
                     img.type = Image.Type.Sliced;
-                    img.pixelsPerUnitMultiplier = 1f;
+                    img.pixelsPerUnitMultiplier = 4f;
                 }
             }
         }
@@ -158,7 +173,7 @@ namespace SmartCityTraffic.UI
             Image img = go.GetComponent<Image>();
             img.sprite = GetRoundedSprite();
             img.type = Image.Type.Sliced;
-            img.pixelsPerUnitMultiplier = 1f;
+            img.pixelsPerUnitMultiplier = 4f;
             img.color = backgroundColor;
             img.raycastTarget = true;
             return go.GetComponent<RectTransform>();
@@ -205,10 +220,7 @@ namespace SmartCityTraffic.UI
             text.verticalOverflow = VerticalWrapMode.Overflow;
             text.raycastTarget = false;
 
-            Shadow shadow = go.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0f, 0f, 0f, 0.72f);
-            shadow.effectDistance = new Vector2(1.2f, -1.2f);
-
+            CrispSdfTextProxy.AttachOrRefresh(text);
             return text;
         }
 
@@ -226,7 +238,7 @@ namespace SmartCityTraffic.UI
             Image img = go.GetComponent<Image>();
             img.sprite = GetRoundedSprite();
             img.type = Image.Type.Sliced;
-            img.pixelsPerUnitMultiplier = 1f;
+            img.pixelsPerUnitMultiplier = 4f;
             img.color = normalColor;
             img.raycastTarget = true;
 

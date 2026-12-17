@@ -41,8 +41,14 @@ namespace SmartCityTraffic.RoadNetwork
 
         private readonly Dictionary<int, int> _stallOccupantVehicleId = new Dictionary<int, int>(8);
         private int _drivewayOccupantVehicleId = -1;
+        private int _exitRequestVehicleId = -1;
+        private int _entryRequestVehicleId = -1;
 
         public static IReadOnlyList<ParkingLotZone> AllActiveLots => ActiveLots;
+        public bool HasActiveExitRequest => _exitRequestVehicleId >= 0;
+        public bool HasActiveEntryRequest => _entryRequestVehicleId >= 0;
+        public int ExitRequestVehicleId => _exitRequestVehicleId;
+        public int EntryRequestVehicleId => _entryRequestVehicleId;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         public static void ClearStaticRegistry()
@@ -54,12 +60,16 @@ namespace SmartCityTraffic.RoadNetwork
         {
             _stallOccupantVehicleId.Clear();
             _drivewayOccupantVehicleId = -1;
+            _exitRequestVehicleId = -1;
+            _entryRequestVehicleId = -1;
         }
 
         private void OnEnable()
         {
             _stallOccupantVehicleId.Clear();
             _drivewayOccupantVehicleId = -1;
+            _exitRequestVehicleId = -1;
+            _entryRequestVehicleId = -1;
             if (!ActiveLots.Contains(this))
             {
                 ActiveLots.Add(this);
@@ -71,6 +81,34 @@ namespace SmartCityTraffic.RoadNetwork
             ActiveLots.Remove(this);
             _stallOccupantVehicleId.Clear();
             _drivewayOccupantVehicleId = -1;
+            _exitRequestVehicleId = -1;
+            _entryRequestVehicleId = -1;
+        }
+
+        public void SetExitRequest(int vehicleId)
+        {
+            _exitRequestVehicleId = vehicleId;
+        }
+
+        public void ClearExitRequest(int vehicleId)
+        {
+            if (_exitRequestVehicleId == vehicleId)
+            {
+                _exitRequestVehicleId = -1;
+            }
+        }
+
+        public void SetEntryRequest(int vehicleId)
+        {
+            _entryRequestVehicleId = vehicleId;
+        }
+
+        public void ClearEntryRequest(int vehicleId)
+        {
+            if (_entryRequestVehicleId == vehicleId)
+            {
+                _entryRequestVehicleId = -1;
+            }
         }
 
         public bool IsDrivewayFreeFor(int vehicleId)
@@ -94,6 +132,63 @@ namespace SmartCityTraffic.RoadNetwork
             {
                 _drivewayOccupantVehicleId = -1;
             }
+            ClearExitRequest(vehicleId);
+            ClearEntryRequest(vehicleId);
+        }
+
+        /// <summary>
+        /// Checks if any parking lot ahead on the given lane currently has a vehicle requesting
+        /// courtesy yield to exit onto or enter from the road.
+        /// </summary>
+        public static bool TryFindActiveCourtesyLotOnLane(
+            string laneId,
+            int queryingVehicleId,
+            float currentDistanceAlongLane,
+            float queryingVehicleHalfLength,
+            float maxLookaheadMeters,
+            out ParkingLotZone courtesyLot,
+            out float yieldStopGap)
+        {
+            courtesyLot = null;
+            yieldStopGap = float.PositiveInfinity;
+            if (string.IsNullOrEmpty(laneId) || ActiveLots.Count == 0)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < ActiveLots.Count; i++)
+            {
+                ParkingLotZone lot = ActiveLots[i];
+                if (lot == null || !lot.isActiveAndEnabled)
+                {
+                    continue;
+                }
+
+                if (!string.Equals(lot.connectedLaneId, laneId, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                bool exitWaiting = lot._exitRequestVehicleId >= 0 && lot._exitRequestVehicleId != queryingVehicleId;
+                bool entryActive = lot._entryRequestVehicleId >= 0 && lot._entryRequestVehicleId != queryingVehicleId;
+                if (!exitWaiting && !entryActive)
+                {
+                    continue;
+                }
+
+                // Stop cleanly upstream of the driveway mouth so exiting/entering cars have full turning clearance
+                float yieldAnchorDist = exitWaiting
+                    ? lot.laneEntryDistance - 1.2f
+                    : lot.laneEntryDistance - 2.6f;
+                float stopGap = (yieldAnchorDist - currentDistanceAlongLane) - queryingVehicleHalfLength;
+                if (stopGap >= -0.30f && stopGap <= maxLookaheadMeters && stopGap < yieldStopGap)
+                {
+                    yieldStopGap = stopGap;
+                    courtesyLot = lot;
+                }
+            }
+
+            return courtesyLot != null;
         }
 
         public bool HasFreeStall()

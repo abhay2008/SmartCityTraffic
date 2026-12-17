@@ -249,9 +249,14 @@ namespace SmartCityTraffic.TrafficAI
             return snapshot.remainingOrTargetSeconds > clearanceTime;
         }
 
-        private void LateUpdate()
+        private void FixedUpdate()
         {
-            float dt = Time.deltaTime;
+            float dt = Time.fixedDeltaTime;
+            if (dt <= 0f)
+            {
+                return;
+            }
+
             if (_waitingPedestriansCount > 0 && _currentAspect != PedestrianSignalAspect.Walk)
             {
                 _waitElapsedSeconds += dt;
@@ -266,7 +271,9 @@ namespace SmartCityTraffic.TrafficAI
                 _pedPriorityTimer = Mathf.Max(0f, _pedPriorityTimer - dt);
                 if (_pedPriorityTimer <= 0f)
                 {
-                    _pedPriorityCooldown = 7.5f;
+                    _pedPriorityCooldown = (!isSignalized && intersectionNode != null && intersectionNode.roundaboutRing != null)
+                        ? 11.5f
+                        : 7.5f;
                 }
             }
             else if (_pedPriorityCooldown > 0f)
@@ -274,6 +281,11 @@ namespace SmartCityTraffic.TrafficAI
                 _pedPriorityCooldown = Mathf.Max(0f, _pedPriorityCooldown - dt);
             }
 
+            UpdateSignalState(forceVisuals: false);
+        }
+
+        private void LateUpdate()
+        {
             UpdateSignalState(forceVisuals: false);
         }
 
@@ -362,15 +374,19 @@ namespace SmartCityTraffic.TrafficAI
                 float absPerp = Mathf.Abs(Vector3.Dot(rel, cwNormal));
                 float halfOverlapPerp = crosswalkWidth * 0.5f + v.Length * 0.5f;
                 float edgeGap = absPerp - halfOverlapPerp;
+                bool isStopped = v.Speed <= StoppedVehicleSpeedThresholdMps;
 
-                // 1. Vehicle is literally occupying or straddling the crosswalk right now (even if stopped)
-                if (alongCw <= halfLen + v.Width * 0.5f + 0.8f && edgeGap <= 1.35f)
+                // 1. Vehicle is literally occupying or straddling the crosswalk right now.
+                // Stopped vehicles yielded cleanly before the crosswalk (edgeGap > 0.35 m) must NOT block pedestrians,
+                // preventing mutual vehicle-yield / pedestrian-wait deadlocks.
+                float occupiedEdgeThreshold = isStopped ? 0.35f : 1.35f;
+                if (alongCw <= halfLen + v.Width * 0.5f + 0.8f && edgeGap <= occupiedEdgeThreshold)
                 {
                     return false;
                 }
 
                 // 2. If the vehicle is stopped outside the crosswalk, it is safe to cross
-                if (v.Speed <= StoppedVehicleSpeedThresholdMps)
+                if (isStopped)
                 {
                     continue;
                 }

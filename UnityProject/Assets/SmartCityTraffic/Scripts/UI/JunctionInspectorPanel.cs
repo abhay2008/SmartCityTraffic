@@ -135,10 +135,10 @@ namespace SmartCityTraffic.UI
             closeLe.preferredWidth = 34f;
 
             // Sections (dynamic preferred height driven by wrapped text, compact minHeight floor)
-            phaseStatusText = CreateSectionBox(rootRect, "PhaseStatusSection", "PHASE & SIGNAL STATUS", 72f, 12, out _);
-            queueDetailsText = CreateSectionBox(rootRect, "QueueDetailsSection", "LANE QUEUES & DETECTORS", 72f, 11, out _);
-            demandScoreText = CreateSectionBox(rootRect, "DemandScoresSection", "PHASE DEMAND SCORES", 72f, 11, out _);
-            neighborMessagesText = CreateSectionBox(rootRect, "NeighborMessagesSection", "NEIGHBOR V2I MESSAGES", 72f, 11, out _);
+            phaseStatusText = CreateSectionBox(rootRect, "PhaseStatusSection", "PHASE & SIGNAL STATUS", 72f, 13, out _);
+            queueDetailsText = CreateSectionBox(rootRect, "QueueDetailsSection", "LANE QUEUES & DETECTORS", 72f, 13, out _);
+            demandScoreText = CreateSectionBox(rootRect, "DemandScoresSection", "PHASE DEMAND SCORES", 72f, 13, out _);
+            neighborMessagesText = CreateSectionBox(rootRect, "NeighborMessagesSection", "NEIGHBOR V2I MESSAGES", 72f, 13, out _);
 
             isOpen = false;
             panelRoot.SetActive(false);

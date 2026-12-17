@@ -39,6 +39,7 @@ namespace SmartCityTraffic.TrafficAI
         public List<int> poiNodeIndices = new List<int>();
 
         private Dictionary<long, PedestrianEdge> _edgeLookup;
+        private List<int> _buildingDoorwayIndices;
 
         private void Awake()
         {
@@ -59,6 +60,144 @@ namespace SmartCityTraffic.TrafficAI
                 _edgeLookup[PackEdgeKey(e.nodeA, e.nodeB)] = e;
                 _edgeLookup[PackEdgeKey(e.nodeB, e.nodeA)] = e;
             }
+
+            RebuildBuildingDoorwayCache();
+        }
+
+        public void RebuildBuildingDoorwayCache()
+        {
+            if (_buildingDoorwayIndices == null)
+            {
+                _buildingDoorwayIndices = new List<int>(32);
+            }
+            else
+            {
+                _buildingDoorwayIndices.Clear();
+            }
+
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                if (nodes[i] != null && nodes[i].isBuildingDoorway)
+                {
+                    _buildingDoorwayIndices.Add(i);
+                }
+            }
+        }
+
+        /// <summary>
+        /// Returns all building doorway node indices (falling back to poiNodeIndices only
+        /// in minimal synthetic test graphs that have no building doorway nodes).
+        /// </summary>
+        public IReadOnlyList<int> GetBuildingDoorwayNodes()
+        {
+            if (_buildingDoorwayIndices == null || _buildingDoorwayIndices.Count == 0)
+            {
+                RebuildBuildingDoorwayCache();
+            }
+
+            if (_buildingDoorwayIndices != null && _buildingDoorwayIndices.Count > 0)
+            {
+                return _buildingDoorwayIndices;
+            }
+
+            return poiNodeIndices;
+        }
+
+        public bool IsNodeOnAnyCrosswalk(int nodeId)
+        {
+            if (nodeId < 0 || nodeId >= nodes.Count)
+            {
+                return false;
+            }
+
+            List<int> neighbors = nodes[nodeId].neighborNodeIds;
+            if (neighbors == null)
+            {
+                return false;
+            }
+
+            for (int i = 0; i < neighbors.Count; i++)
+            {
+                PedestrianEdge e = GetEdgeBetween(nodeId, neighbors[i]);
+                if (e != null && e.isCrosswalk)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        /// <summary>
+        /// Finds a safe sidewalk/pavement node away from all crosswalks and roadway curbs
+        /// for anti-clustering dispersal.
+        /// </summary>
+        public int FindNearestSafePavementNode(Vector3 worldPos, float minCrosswalkClearance = 4.2f)
+        {
+            if (_edgeLookup == null)
+            {
+                BuildEdgeLookup();
+            }
+
+            float minCwDistSq = minCrosswalkClearance * minCrosswalkClearance;
+            int bestNonCrosswalkId = -1;
+            float bestNonCrosswalkDistSq = float.PositiveInfinity;
+            int bestFallbackId = -1;
+            float bestFallbackDistSq = float.PositiveInfinity;
+
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                PedestrianNode n = nodes[i];
+                if (n == null || n.isBuildingDoorway)
+                {
+                    continue;
+                }
+
+                float dx = n.position.x - worldPos.x;
+                float dz = n.position.z - worldPos.z;
+                float dSq = dx * dx + dz * dz;
+                // Prefer moving at least 3.5m away from the congested cluster center
+                if (dSq < 3.5f * 3.5f)
+                {
+                    continue;
+                }
+
+                bool nearCrosswalk = IsNodeOnAnyCrosswalk(i);
+                if (!nearCrosswalk && crosswalks != null)
+                {
+                    for (int c = 0; c < crosswalks.Count; c++)
+                    {
+                        PedestrianCrosswalk cw = crosswalks[c];
+                        if (cw == null)
+                        {
+                            continue;
+                        }
+                        float cx = n.position.x - cw.center.x;
+                        float cz = n.position.z - cw.center.z;
+                        if (cx * cx + cz * cz < minCwDistSq)
+                        {
+                            nearCrosswalk = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (!nearCrosswalk)
+                {
+                    if (dSq < bestNonCrosswalkDistSq)
+                    {
+                        bestNonCrosswalkDistSq = dSq;
+                        bestNonCrosswalkId = i;
+                    }
+                }
+                else if (dSq < bestFallbackDistSq)
+                {
+                    bestFallbackDistSq = dSq;
+                    bestFallbackId = i;
+                }
+            }
+
+            return bestNonCrosswalkId >= 0 ? bestNonCrosswalkId : bestFallbackId;
         }
 
         public int AddNode(
@@ -173,8 +312,14 @@ namespace SmartCityTraffic.TrafficAI
 
         /// <summary>
         /// Dijkstra shortest-path query on the pedestrian sidewalk &amp; crosswalk graph.
+        /// Optionally penalizes re-entering a recently crossed crosswalk to prevent ping-pong loops.
         /// </summary>
         public bool TryFindPath(int startNodeId, int goalNodeId, List<int> outPath)
+        {
+            return TryFindPath(startNodeId, goalNodeId, outPath, -1);
+        }
+
+        public bool TryFindPath(int startNodeId, int goalNodeId, List<int> outPath, int avoidCrosswalkIndex)
         {
             outPath.Clear();
             int nCount = nodes.Count;
@@ -249,6 +394,11 @@ namespace SmartCityTraffic.TrafficAI
                     if (edge != null && edge.isCrosswalk)
                     {
                         edgeCost += 2.0f;
+                        // Strongly discourage immediately turning around across a just-crossed crosswalk
+                        if (avoidCrosswalkIndex >= 0 && edge.crosswalkIndex == avoidCrosswalkIndex)
+                        {
+                            edgeCost += 90.0f;
+                        }
                     }
 
                     float alt = dist[u] + edgeCost;

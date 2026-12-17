@@ -35,6 +35,7 @@ namespace SmartCityTraffic.TrafficAI
         private const float UnstuckHardSeparationDist = 0.42f;
         private const float MaxSocialAccel = 8.0f;
         private const float MaxSidewalkLateralDev = 0.68f;
+        private const float MaxSubStepSeconds = 0.025f;
 
         private static readonly Color[] ShirtPalette =
         {
@@ -71,7 +72,11 @@ namespace SmartCityTraffic.TrafficAI
 
         private int _currentNodeId = -1;
         private int _homePoiNodeId = -1;
+        private int _originBuildingNodeId = -1;
+        private int _destinationBuildingNodeId = -1;
         private int _lastDestinationNodeId = -1;
+        private int _lastCrossedCrosswalkIndex = -1;
+        private float _recentCrosswalkAvoidTimer;
         private bool _headingHome;
         private readonly List<int> _path = new List<int>(64);
         private int _pathStepIndex;
@@ -85,6 +90,7 @@ namespace SmartCityTraffic.TrafficAI
         private MaterialPropertyBlock _mpb;
         private PedestrianMood _currentMood = PedestrianMood.Neutral;
         private float _currentCrossingWaitSeconds;
+        private float _crossingElapsedSeconds;
         private float _moodDecayTimerSeconds;
         private float _stuckTimer;
         private float _unstuckBoostTimer;
@@ -97,6 +103,9 @@ namespace SmartCityTraffic.TrafficAI
         public bool IsWaitingAtSignal => _isWaitingAtSignal;
         public bool IsIndoors => _isIndoors;
         public Vector3 Velocity => _velocity;
+        public int OriginBuildingNodeId => _originBuildingNodeId;
+        public int DestinationBuildingNodeId => _destinationBuildingNodeId;
+        public bool HasActiveRoute => _path.Count >= 2 && _pathStepIndex < _path.Count;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         public static void ClearStaticRegistries()
@@ -142,10 +151,14 @@ namespace SmartCityTraffic.TrafficAI
             _network = network;
             _rng = new System.Random(seed);
             _currentNodeId = startNodeId;
-            _homePoiNodeId = (_network != null && startNodeId >= 0 && startNodeId < _network.nodes.Count && _network.nodes[startNodeId].isPoi)
+            _originBuildingNodeId = startNodeId;
+            _destinationBuildingNodeId = -1;
+            _homePoiNodeId = (_network != null && startNodeId >= 0 && startNodeId < _network.nodes.Count && (_network.nodes[startNodeId].isBuildingDoorway || _network.nodes[startNodeId].isPoi))
                 ? startNodeId
                 : -1;
             _lastDestinationNodeId = startNodeId;
+            _lastCrossedCrosswalkIndex = -1;
+            _recentCrosswalkAvoidTimer = 0f;
             _headingHome = false;
             _baseDesiredSpeed = 1.25f + (float)_rng.NextDouble() * 0.35f; // 1.25 - 1.60 m/s purposeful walk
             _lateralOffset = ((float)_rng.NextDouble() - 0.5f) * 0.72f;
@@ -241,6 +254,26 @@ namespace SmartCityTraffic.TrafficAI
             if (dt <= 0f || !EnsureRuntimeDependencies())
             {
                 return;
+            }
+
+            float remaining = dt;
+            while (remaining > 1e-6f)
+            {
+                float subDt = Mathf.Min(remaining, MaxSubStepSeconds);
+                StepSingleSubstep(subDt);
+                remaining -= subDt;
+            }
+        }
+
+        private void StepSingleSubstep(float dt)
+        {
+            if (_recentCrosswalkAvoidTimer > 0f)
+            {
+                _recentCrosswalkAvoidTimer = Mathf.Max(0f, _recentCrosswalkAvoidTimer - dt);
+                if (_recentCrosswalkAvoidTimer <= 0f)
+                {
+                    _lastCrossedCrosswalkIndex = -1;
+                }
             }
 
             // 0. Decay post-crossing facial expression back to Neutral after ~60 seconds
@@ -349,10 +382,10 @@ namespace SmartCityTraffic.TrafficAI
                         SetMood(PedestrianMood.Neutral);
                     }
                     int queueCol = _pedestrianId % 2;
-                    int queueRow = (_pedestrianId / 2) % 6;
+                    int queueRow = (_pedestrianId / 2) % 3;
                     float backDist = lightIsGreen
-                        ? 0.60f
-                        : (0.85f + queueRow * 0.82f);
+                        ? 0.55f
+                        : (0.72f + queueRow * 0.58f);
                     float latSpread = (queueCol == 0 ? -0.34f : 0.34f) + (_lateralOffset * 0.12f);
                     Vector3 waitSpot = fromPos - segDir * backDist + segRight * latSpread;
                     waitSpot.y = fromPos.y;
@@ -454,6 +487,46 @@ namespace SmartCityTraffic.TrafficAI
 
             _isWaitingAtSignal = false;
 
+            if (_isCrossing)
+            {
+                _crossingElapsedSeconds += dt;
+                // Safety guarantee: never allow a pedestrian to remain stranded on a zebra crossing
+                // (e.g. if blocked by vehicles or if the vehicle signal turned Green)
+                bool signalTurnedDontWalk = _activeCrosswalk != null &&
+                                            _activeCrosswalk.isSignalized &&
+                                            _activeCrosswalk.CurrentAspect == PedestrianSignalAspect.DontWalk &&
+                                            _crossingElapsedSeconds >= 4.0f;
+                if (_crossingElapsedSeconds >= 7.5f || signalTurnedDontWalk)
+                {
+                    // Cleanly step onto the destination curb pavement and release the crosswalk immediately
+                    Vector3 farCurbPos = toPos + segDir * 0.65f + segRight * (_lateralOffset * 0.40f);
+                    farCurbPos.y = toPos.y;
+                    transform.position = farCurbPos;
+                    _velocity = Vector3.zero;
+                    _currentNodeId = toNodeId;
+                    _pathStepIndex++;
+                    _stuckTimer = 0f;
+                    _bestDistToTarget = float.PositiveInfinity;
+                    _crossingElapsedSeconds = 0f;
+                    if (edge != null && edge.isCrosswalk && edge.crosswalkIndex >= 0)
+                    {
+                        _lastCrossedCrosswalkIndex = edge.crosswalkIndex;
+                        _recentCrosswalkAvoidTimer = 20.0f;
+                    }
+                    ExitActiveCrosswalk();
+                    if (_pathStepIndex >= _path.Count)
+                    {
+                        _path.Clear();
+                        PickNextDestination();
+                    }
+                    return;
+                }
+            }
+            else
+            {
+                _crossingElapsedSeconds = 0f;
+            }
+
             // 3. Target waypoint: split opposing crosswalk streams into two directional lanes (keep-left)
             // so opposing walkers pass side-by-side (~1.16 m apart) instead of colliding head-on in the zebra.
             Vector3 targetPos = _isCrossing
@@ -467,7 +540,10 @@ namespace SmartCityTraffic.TrafficAI
             float distToTarget = toTarget.magnitude;
 
             float arrivalThreshold = 0.45f;
-            if (distToTarget <= arrivalThreshold)
+            bool crossedFarCurb = _isCrossing &&
+                                  Vector3.Dot(pos - toPos, segDir) >= -0.30f &&
+                                  Mathf.Abs(Vector3.Dot(pos - toPos, segRight)) <= 1.85f;
+            if (distToTarget <= arrivalThreshold || crossedFarCurb)
             {
                 _currentNodeId = toNodeId;
                 _pathStepIndex++;
@@ -476,6 +552,11 @@ namespace SmartCityTraffic.TrafficAI
 
                 if (_isCrossing)
                 {
+                    if (edge != null && edge.isCrosswalk && edge.crosswalkIndex >= 0)
+                    {
+                        _lastCrossedCrosswalkIndex = edge.crosswalkIndex;
+                        _recentCrosswalkAvoidTimer = 20.0f;
+                    }
                     ExitActiveCrosswalk();
                 }
 
@@ -574,7 +655,7 @@ namespace SmartCityTraffic.TrafficAI
             if (_isCrossing)
             {
                 float fwdCrossSpeed = Vector3.Dot(_velocity, eDir);
-                float minCrossSpeed = 1.05f;
+                float minCrossSpeed = isUnsticking ? 1.55f : 1.15f;
                 if (fwdCrossSpeed < minCrossSpeed)
                 {
                     _velocity += eDir * (minCrossSpeed - fwdCrossSpeed) * Mathf.Clamp01(dt * 8.0f);
@@ -600,6 +681,10 @@ namespace SmartCityTraffic.TrafficAI
             // Hard kinematic non-penetration pass so pedestrians never clip through each other
             ResolveHardPedestrianOverlap(!_isCrossing && segLen > 0.25f, fromPos, segDir, segRight, segLen);
             ResolveHardVehicleClearance();
+            if (!_isCrossing && segLen > 0.25f)
+            {
+                transform.position = ClampToSidewalkCorridor(transform.position, fromPos, segDir, segRight, segLen, MaxSidewalkLateralDev + 0.04f);
+            }
 
             if (_velocity.sqrMagnitude > 0.04f)
             {
@@ -1109,6 +1194,78 @@ namespace SmartCityTraffic.TrafficAI
             }
         }
 
+        /// <summary>
+        /// Immediately vacates a congested cluster or crosswalk by relocating this pedestrian
+        /// cleanly onto a safe pavement/sidewalk node and recalculating their building route.
+        /// </summary>
+        public void ForceRelocateToSafePavement(int safeNodeId, Vector3 safePos)
+        {
+            if (_network == null || safeNodeId < 0 || safeNodeId >= _network.nodes.Count)
+            {
+                return;
+            }
+
+            if (_activeCrosswalk != null && _network.crosswalks != null)
+            {
+                int cwIdx = _network.crosswalks.IndexOf(_activeCrosswalk);
+                if (cwIdx >= 0)
+                {
+                    _lastCrossedCrosswalkIndex = cwIdx;
+                    _recentCrosswalkAvoidTimer = 22.0f;
+                }
+            }
+            else if (_waitingCrosswalk != null && _network.crosswalks != null)
+            {
+                int cwIdx = _network.crosswalks.IndexOf(_waitingCrosswalk);
+                if (cwIdx >= 0)
+                {
+                    _lastCrossedCrosswalkIndex = cwIdx;
+                    _recentCrosswalkAvoidTimer = 22.0f;
+                }
+            }
+
+            ClearWaitingCrosswalk();
+            ExitActiveCrosswalk();
+            _isWaitingAtSignal = false;
+            _velocity = Vector3.zero;
+            _stuckTimer = 0f;
+            _unstuckBoostTimer = 0f;
+            _bestDistToTarget = float.PositiveInfinity;
+            _currentNodeId = safeNodeId;
+            transform.position = safePos;
+
+            int avoidCw = _recentCrosswalkAvoidTimer > 0f ? _lastCrossedCrosswalkIndex : -1;
+            if (_destinationBuildingNodeId >= 0 &&
+                _destinationBuildingNodeId != _currentNodeId &&
+                _network.TryFindPath(_currentNodeId, _destinationBuildingNodeId, _path, avoidCw) &&
+                _path.Count >= 2)
+            {
+                _pathStepIndex = 1;
+                return;
+            }
+
+            PickNextDestination();
+        }
+
+        private bool PathImmediatelyPingPongsCrosswalk(List<int> candidatePath, int avoidCrosswalkIndex)
+        {
+            if (avoidCrosswalkIndex < 0 || candidatePath == null || candidatePath.Count < 2)
+            {
+                return false;
+            }
+
+            int checkSteps = Mathf.Min(2, candidatePath.Count - 1);
+            for (int i = 0; i < checkSteps; i++)
+            {
+                PedestrianEdge e = _network.GetEdgeBetween(candidatePath[i], candidatePath[i + 1]);
+                if (e != null && e.isCrosswalk && e.crosswalkIndex == avoidCrosswalkIndex)
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
         private void PickNextDestination()
         {
             if (!EnsureRuntimeDependencies())
@@ -1117,36 +1274,45 @@ namespace SmartCityTraffic.TrafficAI
             }
 
             Vector3 currPos = _network.nodes[_currentNodeId].position;
-            List<int> pois = _network.poiNodeIndices;
+            IReadOnlyList<int> buildings = _network.GetBuildingDoorwayNodes();
+            int avoidCw = _recentCrosswalkAvoidTimer > 0f ? _lastCrossedCrosswalkIndex : -1;
 
-            // Assign a persistent Home building/POI if not yet set
-            if (_homePoiNodeId < 0 && pois != null && pois.Count > 0)
+            if (_network.nodes[_currentNodeId].isBuildingDoorway)
             {
-                _homePoiNodeId = pois[_rng.Next(pois.Count)];
+                _originBuildingNodeId = _currentNodeId;
             }
 
-            // Purposeful commuter loop: alternate between Home and meaningful distant POIs (buildings, parks, shops)
+            // Assign a persistent Home building if not yet set
+            if (_homePoiNodeId < 0 && buildings != null && buildings.Count > 0)
+            {
+                _homePoiNodeId = buildings[_rng.Next(buildings.Count)];
+            }
+
+            // Purposeful building-to-building commuter loop
             if (_headingHome && _homePoiNodeId >= 0 && _homePoiNodeId != _currentNodeId)
             {
                 _headingHome = false;
-                if (_network.TryFindPath(_currentNodeId, _homePoiNodeId, _path) && _path.Count >= 2)
+                if (_network.TryFindPath(_currentNodeId, _homePoiNodeId, _path, avoidCw) &&
+                    _path.Count >= 2 &&
+                    !PathImmediatelyPingPongsCrosswalk(_path, avoidCw))
                 {
+                    _destinationBuildingNodeId = _homePoiNodeId;
                     _lastDestinationNodeId = _homePoiNodeId;
                     _pathStepIndex = 1;
                     return;
                 }
             }
 
-            if (pois != null && pois.Count > 1)
+            if (buildings != null && buildings.Count > 1)
             {
-                // Prefer distant POIs (>= 25m first, then >= 12m) so pedestrians make realistic multi-block trips
-                float[] minDistances = { 25.0f, 12.0f, 0.0f };
+                // Prefer distant destination buildings (>= 30m first, then >= 15m, then any other building)
+                float[] minDistances = { 30.0f, 15.0f, 0.0f };
                 for (int tier = 0; tier < minDistances.Length; tier++)
                 {
                     float minDistSq = minDistances[tier] * minDistances[tier];
-                    for (int attempt = 0; attempt < 16; attempt++)
+                    for (int attempt = 0; attempt < 20; attempt++)
                     {
-                        int goalId = pois[_rng.Next(pois.Count)];
+                        int goalId = buildings[_rng.Next(buildings.Count)];
                         if (goalId == _currentNodeId || (tier < 2 && goalId == _lastDestinationNodeId))
                         {
                             continue;
@@ -1159,8 +1325,13 @@ namespace SmartCityTraffic.TrafficAI
                             continue;
                         }
 
-                        if (_network.TryFindPath(_currentNodeId, goalId, _path) && _path.Count >= 2)
+                        if (_network.TryFindPath(_currentNodeId, goalId, _path, avoidCw) && _path.Count >= 2)
                         {
+                            if (tier < 2 && PathImmediatelyPingPongsCrosswalk(_path, avoidCw))
+                            {
+                                continue;
+                            }
+                            _destinationBuildingNodeId = goalId;
                             _lastDestinationNodeId = goalId;
                             _headingHome = (_homePoiNodeId >= 0 && goalId != _homePoiNodeId && _rng.NextDouble() < 0.45);
                             _pathStepIndex = 1;
@@ -1170,28 +1341,51 @@ namespace SmartCityTraffic.TrafficAI
                 }
             }
 
-            // Fallback only if graph has no reachable POIs
-            for (int attempt = 0; attempt < 10; attempt++)
+            // Fallback only if synthetic test graph has no reachable building doorways
+            for (int attempt = 0; attempt < 12; attempt++)
             {
                 int goalId = _rng.Next(_network.nodes.Count);
                 if (goalId == _currentNodeId)
                 {
                     continue;
                 }
-                if (_network.TryFindPath(_currentNodeId, goalId, _path) && _path.Count >= 2)
+                if (_network.TryFindPath(_currentNodeId, goalId, _path, avoidCw) && _path.Count >= 2)
                 {
+                    if (PathImmediatelyPingPongsCrosswalk(_path, avoidCw))
+                    {
+                        continue;
+                    }
+                    _destinationBuildingNodeId = goalId;
                     _lastDestinationNodeId = goalId;
                     _pathStepIndex = 1;
                     return;
                 }
             }
 
+            // Non-crosswalk neighbor fallback so a pedestrian NEVER ping-pongs back onto a crosswalk
             List<int> neighbors = _network.nodes[_currentNodeId].neighborNodeIds;
             if (neighbors != null && neighbors.Count > 0)
             {
+                for (int i = 0; i < neighbors.Count; i++)
+                {
+                    int nb = neighbors[i];
+                    PedestrianEdge e = _network.GetEdgeBetween(_currentNodeId, nb);
+                    if (e != null && e.isCrosswalk && e.crosswalkIndex == avoidCw)
+                    {
+                        continue;
+                    }
+                    _path.Clear();
+                    _path.Add(_currentNodeId);
+                    _path.Add(nb);
+                    _destinationBuildingNodeId = nb;
+                    _pathStepIndex = 1;
+                    return;
+                }
+
                 _path.Clear();
                 _path.Add(_currentNodeId);
                 _path.Add(neighbors[_rng.Next(neighbors.Count)]);
+                _destinationBuildingNodeId = _path[1];
                 _pathStepIndex = 1;
             }
         }

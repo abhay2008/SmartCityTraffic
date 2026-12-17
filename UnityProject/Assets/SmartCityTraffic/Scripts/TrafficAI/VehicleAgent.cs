@@ -12,15 +12,15 @@ namespace SmartCityTraffic.TrafficAI
     public class VehicleAgent : MonoBehaviour, IRoutedRoadVehicle
     {
         // Urban IDM Constants (SPEC 6.4)
-        public const float IdmTimeHeadway = 1.1f;
-        public const float IdmMaxAccel = 2.4f;
+        public const float IdmTimeHeadway = 0.92f;
+        public const float IdmMaxAccel = 3.1f;
         public const float IdmComfortDecel = 2.8f;
-        public const float IdmMinGap = 1.8f;
+        public const float IdmMinGap = 1.45f;
         public const float IdmMaxDecel = -6.5f;
         public const float StopBarOffsetMeters = 1.15f;
         public const float TurnSignalApproachMeters = 22.0f;
-        public const float SpillbackOccupancyThreshold = 0.90f;
-        public const float SpillbackMinGapMargin = 1.5f;
+        public const float SpillbackOccupancyThreshold = 0.85f;
+        public const float SpillbackMinGapMargin = 1.8f;
         public const float MaxSubStepSeconds = 0.02f;
 
         private static readonly List<VehicleAgent> AllActiveAgents = new List<VehicleAgent>(160);
@@ -80,6 +80,8 @@ namespace SmartCityTraffic.TrafficAI
         private string _lastCheckedLotId;
         private float _parkingStuckTimer;
         private float _connectorStallSeconds;
+        private float _courtesyYieldSeconds;
+        private float _deadlockStallSeconds;
         private float _lastObstacleGap = float.PositiveInfinity;
         private float _recoverTimer;
         private Vector3 _recoverTarget;
@@ -217,6 +219,8 @@ namespace SmartCityTraffic.TrafficAI
             _lastCheckedLotId = null;
             _parkingStuckTimer = 0f;
             _connectorStallSeconds = 0f;
+            _courtesyYieldSeconds = 0f;
+            _deadlockStallSeconds = 0f;
             _lastObstacleGap = float.PositiveInfinity;
             _recoverTimer = 0f;
             _recoverAttempts = 0;
@@ -380,6 +384,27 @@ namespace SmartCityTraffic.TrafficAI
                 _connectorStallSeconds = 0f;
             }
 
+            // Circular-gridlock & wedged-connector safety valve so 4x traffic can never lock at 0 m/s
+            bool waitingAtRedSignal = currentLane != null &&
+                                      upcomingConnector != null &&
+                                      upcomingConnector.isSignalized &&
+                                      upcomingConnector.EffectiveAspect == SignalAspect.Red;
+            if (speed <= 0.15f && !waitingAtRedSignal)
+            {
+                _deadlockStallSeconds += dt;
+                bool wedgedInConnector = currentConnector != null && _deadlockStallSeconds >= 12.0f;
+                bool circularLaneDeadlock = currentLane != null && _deadlockStallSeconds >= 32.0f;
+                if (wedgedInConnector || circularLaneDeadlock)
+                {
+                    DespawnDeadlockedVehicle();
+                    return;
+                }
+            }
+            else
+            {
+                _deadlockStallSeconds = 0f;
+            }
+
             AdvanceAlongRoute(moveDist);
 
             if (!_isCompleted)
@@ -478,7 +503,7 @@ namespace SmartCityTraffic.TrafficAI
             if (peds != null && peds.Count > 0)
             {
                 const float maxCheckDistSq = 484.0f; // 22 m lookahead
-                float crossingHalfWidthPad = 0.5f * width + 1.15f;
+                float crossingHalfWidthPad = 0.5f * width + 0.90f;
                 float strictBodyHalfWidthPad = 0.5f * width + 0.18f;
                 float waitingCurbPad = 0.5f * width + 0.06f;
 
@@ -492,7 +517,7 @@ namespace SmartCityTraffic.TrafficAI
                 for (int i = 0; i < peds.Count; i++)
                 {
                     PedestrianAgent ped = peds[i];
-                    if (ped == null)
+                    if (ped == null || ped.IsIndoors)
                     {
                         continue;
                     }
@@ -507,11 +532,20 @@ namespace SmartCityTraffic.TrafficAI
                     }
 
                     float fwdProj = Vector3.Dot(delta, myFwd);
-                    float latProj = Mathf.Abs(Vector3.Dot(delta, myRight));
+                    float signedLat = Vector3.Dot(delta, myRight);
+                    float latProj = Mathf.Abs(signedLat);
                     float activePad = ped.IsCrossing
                         ? crossingHalfWidthPad
                         : (ped.IsWaitingAtSignal ? waitingCurbPad : strictBodyHalfWidthPad);
-                    float pedMargin = ped.IsCrossing ? 1.25f : 0.80f;
+                    if (ped.IsCrossing && latProj > 0.5f * width + 0.55f)
+                    {
+                        float latMoveAway = Vector3.Dot(ped.Velocity, myRight) * Mathf.Sign(signedLat);
+                        if (latMoveAway > 0.25f)
+                        {
+                            activePad = 0.5f * width + 0.55f;
+                        }
+                    }
+                    float pedMargin = ped.IsCrossing ? 1.20f : 0.80f;
 
                     bool inDirectPath = fwdProj > -0.25f && latProj <= activePad;
                     float bestGap = inDirectPath
@@ -579,7 +613,7 @@ namespace SmartCityTraffic.TrafficAI
                     }
 
                     float fwdProj = Vector3.Dot(rel, myFwd);
-                    float stopDist = fwdProj - 0.5f * length - cw.crosswalkWidth * 0.5f - 0.85f;
+                    float stopDist = fwdProj - 0.5f * length - cw.crosswalkWidth * 0.5f - 1.10f;
                     if (stopDist < -0.35f)
                     {
                         // Already inside or past the crosswalk; finish clearing instead of stopping on top of it
@@ -832,7 +866,7 @@ namespace SmartCityTraffic.TrafficAI
                 bool differentSegment = (currentConnector != null && other.currentConnector != currentConnector) ||
                                         (currentLane != null && other.currentLane != currentLane);
                 bool stalledInJunctionOrRing = myInJunctionOrRing &&
-                                               _connectorStallSeconds >= 1.8f &&
+                                               _connectorStallSeconds >= 1.1f &&
                                                differentSegment &&
                                                bothStalled;
 
@@ -875,6 +909,31 @@ namespace SmartCityTraffic.TrafficAI
                                 (distanceAlongLane + 0.5f * length);
                     ConsiderObstacle(gap, other.Speed, ref minGap, ref leaderSpeed);
                 }
+            }
+
+            // 1b. Parking Lot Courtesy Yielding: yield upstream of a driveway mouth when a car
+            // is requesting exit onto this lane or turning into the parking lot (with anti-deadlock timeout)
+            if (ParkingLotZone.TryFindActiveCourtesyLotOnLane(
+                    currentLane.laneId,
+                    vehicleId,
+                    distanceAlongLane,
+                    0.5f * length,
+                    15.0f,
+                    out _,
+                    out float courtesyStopGap))
+            {
+                if (_courtesyYieldSeconds < 6.5f)
+                {
+                    ConsiderObstacle(Mathf.Max(0.02f, courtesyStopGap), 0f, ref minGap, ref leaderSpeed);
+                    if (courtesyStopGap <= 6.0f && speed <= 1.5f)
+                    {
+                        _courtesyYieldSeconds += dt;
+                    }
+                }
+            }
+            else
+            {
+                _courtesyYieldSeconds = 0f;
             }
 
             if (upcomingConnector == null)
@@ -1296,6 +1355,33 @@ namespace SmartCityTraffic.TrafficAI
             }
         }
 
+        private void DespawnDeadlockedVehicle()
+        {
+            if (_isCompleted)
+            {
+                return;
+            }
+
+            _isCompleted = true;
+            UnregisterFromAllRoadStructures();
+            AllActiveAgents.Remove(this);
+
+            if (_metricsManager != null)
+            {
+                _metricsManager.UnregisterVehicleWithoutCompletion(this);
+            }
+
+            if (Application.isPlaying)
+            {
+                gameObject.SetActive(false);
+                Destroy(gameObject);
+            }
+            else
+            {
+                DestroyImmediate(gameObject);
+            }
+        }
+
         private float ComputeAdaptiveTurnRate(float angleDiffDeg, bool obstacleNearby, bool isParkingManeuver)
         {
             float baseDegPerSec;
@@ -1479,8 +1565,8 @@ namespace SmartCityTraffic.TrafficAI
 
             _lastCheckedLotId = lot.lotId;
 
-            // Do not clog congested arterials by pulling into parking lots during heavy traffic
-            if (currentLane.GetOccupancy() >= 0.55f)
+            // Do not clog severely jammed arterials by pulling into parking lots
+            if (currentLane.GetOccupancy() >= 0.72f)
             {
                 return;
             }
@@ -1534,6 +1620,8 @@ namespace SmartCityTraffic.TrafficAI
                 return;
             }
 
+            // Signal entry courtesy request so trailing road cars yield cleanly while we turn in
+            lot.SetEntryRequest(vehicleId);
             // Leave active road lane while retaining currentLane reference to rejoin cleanly on exit
             currentLane.UnregisterVehicle(this);
             _activeParkingLot = lot;
@@ -1624,7 +1712,7 @@ namespace SmartCityTraffic.TrafficAI
                 for (int i = 0; i < peds.Count; i++)
                 {
                     PedestrianAgent ped = peds[i];
-                    if (ped == null)
+                    if (ped == null || ped.IsIndoors)
                     {
                         continue;
                     }
@@ -1837,12 +1925,15 @@ namespace SmartCityTraffic.TrafficAI
                         2.0f,
                         Mathf.Max(2.0f, currentLane.TotalLength - 6.0f));
 
-                    // Yield at the driveway mouth until the target road lane has a safe gap (tightening patiently in dense traffic)
+                    // Signal road-courtesy exit request so approaching road cars yield to let us merge out
+                    _activeParkingLot.SetExitRequest(vehicleId);
+
+                    // Yield at the driveway mouth until the target road lane has a safe gap or upstream car yields
                     if (_parkingCurveIndex == 0)
                     {
                         _parkingStuckTimer += dt;
-                        float backWindow = _parkingStuckTimer >= 5.0f ? 4.2f : 6.0f;
-                        float frontWindow = _parkingStuckTimer >= 5.0f ? 3.2f : 4.5f;
+                        float backWindow = _parkingStuckTimer >= 3.5f ? 3.8f : 5.5f;
+                        float frontWindow = _parkingStuckTimer >= 3.5f ? 3.0f : 4.2f;
                         bool roadClear = true;
                         IReadOnlyList<IRoadVehicle> laneVehs = currentLane.Vehicles;
                         for (int i = 0; i < laneVehs.Count; i++)
@@ -1853,10 +1944,17 @@ namespace SmartCityTraffic.TrafficAI
                                 continue;
                             }
 
-                            if (other.DistanceAlongLane >= rejoinDist - backWindow && other.DistanceAlongLane <= rejoinDist + frontWindow)
+                            float otherDist = other.DistanceAlongLane;
+                            if (otherDist >= rejoinDist - backWindow && otherDist <= rejoinDist + frontWindow)
                             {
-                                roadClear = false;
-                                break;
+                                // If an upstream road car has courteously stopped/yielded behind the driveway mouth,
+                                // accept the courtesy gap and merge smoothly in front of it!
+                                bool upstreamYielding = otherDist <= rejoinDist - 2.2f && other.Speed <= 0.65f;
+                                if (!upstreamYielding)
+                                {
+                                    roadClear = false;
+                                    break;
+                                }
                             }
                         }
 
