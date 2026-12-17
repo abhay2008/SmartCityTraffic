@@ -105,6 +105,11 @@ namespace SmartCityTraffic.UI
             ResolveSceneReferences();
             if (HasAllUiReferencesWired())
             {
+                if (targetCanvas != null)
+                {
+                    targetCanvas.gameObject.SetActive(true);
+                    UiStyleHelper.EnsureCrispFontsOnHierarchy(targetCanvas.transform);
+                }
                 EnsureEventSystemExists();
                 WireControlListeners();
                 SubscribeExternalEvents();
@@ -139,13 +144,15 @@ namespace SmartCityTraffic.UI
         {
             ResolveSceneReferences();
 
-            if (!HasAllUiReferencesWired())
+            if (!HasAllUiReferencesWired() || activeVehiclesText == null || activeVehiclesText.font == null)
             {
                 BuildUI(targetCanvas);
             }
             else
             {
+                targetCanvas.gameObject.SetActive(true);
                 ConfigureCanvas(targetCanvas);
+                UiStyleHelper.EnsureCrispFontsOnHierarchy(targetCanvas.transform);
                 EnsureEventSystemExists();
                 if (inspectorPanel != null)
                 {
@@ -153,6 +160,7 @@ namespace SmartCityTraffic.UI
                 }
             }
 
+            SetCollapsed(false);
             _listenersWired = false;
             WireControlListeners();
             SubscribeExternalEvents();
@@ -191,18 +199,18 @@ namespace SmartCityTraffic.UI
             RectTransform canvasRect = targetCanvas.GetComponent<RectTransform>();
             ClearGeneratedDashboardChildren(canvasRect);
 
-            // Left Docked Control & Metrics Panel
+            // Left Docked High-Resolution Control & Metrics Panel
             RectTransform leftPanel = UiStyleHelper.CreatePanel("DashboardPanel", canvasRect, UiStyleHelper.PanelBackground);
             leftPanel.anchorMin = new Vector2(0f, 1f);
             leftPanel.anchorMax = new Vector2(0f, 1f);
             leftPanel.pivot = new Vector2(0f, 1f);
-            leftPanel.anchoredPosition = new Vector2(18f, -18f);
-            leftPanel.sizeDelta = new Vector2(382f, 0f);
+            leftPanel.anchoredPosition = new Vector2(20f, -20f);
+            leftPanel.sizeDelta = new Vector2(432f, 0f);
             UiStyleHelper.AddPanelBorder(leftPanel, UiStyleHelper.PanelBorder, 1.5f);
 
             VerticalLayoutGroup rootLayout = leftPanel.gameObject.AddComponent<VerticalLayoutGroup>();
-            rootLayout.padding = new RectOffset(12, 12, 12, 12);
-            rootLayout.spacing = 8f;
+            rootLayout.padding = new RectOffset(14, 14, 14, 14);
+            rootLayout.spacing = 9f;
             rootLayout.childControlWidth = true;
             rootLayout.childControlHeight = true;
             rootLayout.childForceExpandWidth = true;
@@ -214,25 +222,25 @@ namespace SmartCityTraffic.UI
 
             // Header Bar (always visible even when collapsed)
             RectTransform headerBar = UiStyleHelper.CreatePanel("HeaderBar", leftPanel, UiStyleHelper.HeaderBackground);
-            UiStyleHelper.AddPanelBorder(headerBar, new Color(0.28f, 0.72f, 0.96f, 0.55f), 1.0f);
+            UiStyleHelper.AddPanelBorder(headerBar, new Color(0.32f, 0.74f, 0.98f, 0.65f), 1.0f);
             LayoutElement headerLe = headerBar.gameObject.AddComponent<LayoutElement>();
-            headerLe.preferredHeight = 44f;
+            headerLe.preferredHeight = 48f;
 
             HorizontalLayoutGroup headerLayout = headerBar.gameObject.AddComponent<HorizontalLayoutGroup>();
-            headerLayout.padding = new RectOffset(12, 8, 5, 5);
+            headerLayout.padding = new RectOffset(14, 10, 6, 6);
             headerLayout.spacing = 8f;
             headerLayout.childControlWidth = true;
             headerLayout.childControlHeight = true;
             headerLayout.childForceExpandWidth = false;
             headerLayout.childForceExpandHeight = true;
 
-            Text title = UiStyleHelper.CreateText("TitleText", headerBar, "SMART CITY TRAFFIC", 18, UiStyleHelper.AccentCyan, FontStyle.Bold, TextAnchor.MiddleLeft);
+            Text title = UiStyleHelper.CreateText("TitleText", headerBar, "SMART CITY TRAFFIC", 20, UiStyleHelper.AccentCyan, FontStyle.Bold, TextAnchor.MiddleLeft);
             LayoutElement titleLe = title.gameObject.AddComponent<LayoutElement>();
             titleLe.flexibleWidth = 1f;
 
-            collapseButton = UiStyleHelper.CreateButton("CollapseButton", headerBar, "Hide HUD", 13, UiStyleHelper.ButtonNormal, out collapseButtonText);
+            collapseButton = UiStyleHelper.CreateButton("CollapseButton", headerBar, "Hide HUD", 14, UiStyleHelper.ButtonNormal, out collapseButtonText);
             LayoutElement collapseLe = collapseButton.gameObject.AddComponent<LayoutElement>();
-            collapseLe.preferredWidth = 92f;
+            collapseLe.preferredWidth = 104f;
 
             // Collapsible Body
             GameObject bodyGo = new GameObject("DashboardBody", typeof(RectTransform));
@@ -417,33 +425,33 @@ namespace SmartCityTraffic.UI
         private void BuildCameraAndJunctionSection(RectTransform parent)
         {
             RectTransform section = CreateSection(parent, "CameraAndJunctionsSection", "CAMERA & JUNCTION PRESETS", out VerticalLayoutGroup vlg);
-            vlg.spacing = 6f;
+            vlg.spacing = 7f;
 
             // Row 1: View Mode + Overview
-            RectTransform viewRow = CreateRow(section, "ViewRow", 34f, 6f);
-            viewModeButton = UiStyleHelper.CreateButton("ViewModeButton", viewRow, "View: 3D View", 13, UiStyleHelper.ButtonNormal, out viewModeButtonText);
+            RectTransform viewRow = CreateRow(section, "ViewRow", 38f, 7f);
+            viewModeButton = UiStyleHelper.CreateButton("ViewModeButton", viewRow, "View: 3D View", 14, UiStyleHelper.ButtonNormal, out viewModeButtonText);
             viewModeButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
-            overviewButton = UiStyleHelper.CreateButton("OverviewButton", viewRow, "Overview", 13, UiStyleHelper.ButtonNormal, out _);
-            overviewButton.gameObject.AddComponent<LayoutElement>().preferredWidth = 96f;
+            overviewButton = UiStyleHelper.CreateButton("OverviewButton", viewRow, "Overview", 14, UiStyleHelper.ButtonNormal, out _);
+            overviewButton.gameObject.AddComponent<LayoutElement>().preferredWidth = 108f;
 
             // 3x2 Junction Quick-Jump Grid
             junctionButtons.Clear();
             RectTransform gridGo = new GameObject("JunctionPresetGrid", typeof(RectTransform)).GetComponent<RectTransform>();
             gridGo.SetParent(section, false);
             GridLayoutGroup grid = gridGo.gameObject.AddComponent<GridLayoutGroup>();
-            grid.cellSize = new Vector2(108f, 30f);
-            grid.spacing = new Vector2(6f, 6f);
+            grid.cellSize = new Vector2(122f, 34f);
+            grid.spacing = new Vector2(7f, 7f);
             grid.constraint = GridLayoutGroup.Constraint.FixedColumnCount;
             grid.constraintCount = 3;
 
             LayoutElement gridLe = gridGo.gameObject.AddComponent<LayoutElement>();
-            gridLe.preferredHeight = 66f;
+            gridLe.preferredHeight = 75f;
 
             for (int i = 0; i < JunctionIds.Length; i++)
             {
                 string jId = JunctionIds[i];
-                Button btn = UiStyleHelper.CreateButton($"Btn_{jId}", gridGo, jId, 13, UiStyleHelper.ButtonNormal, out _);
+                Button btn = UiStyleHelper.CreateButton($"Btn_{jId}", gridGo, jId, 14, UiStyleHelper.ButtonNormal, out _);
                 junctionButtons.Add(btn);
             }
         }
@@ -453,19 +461,19 @@ namespace SmartCityTraffic.UI
             RectTransform section = CreateSection(parent, "AlgorithmSection", "SIGNAL CONTROL ALGORITHM", out VerticalLayoutGroup vlg);
             vlg.spacing = 7f;
 
-            RectTransform row = CreateRow(section, "AlgorithmRow", 36f, 6f);
-            fixedTimeButton = UiStyleHelper.CreateButton("Btn_FixedTime", row, "Fixed-Time", 12, UiStyleHelper.ButtonNormal, out _);
+            RectTransform row = CreateRow(section, "AlgorithmRow", 38f, 6f);
+            fixedTimeButton = UiStyleHelper.CreateButton("Btn_FixedTime", row, "Fixed-Time", 13, UiStyleHelper.ButtonNormal, out _);
             fixedTimeButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 0.92f;
 
-            localAdaptiveButton = UiStyleHelper.CreateButton("Btn_LocalAdaptive", row, "Local Adaptive", 12, UiStyleHelper.ButtonNormal, out _);
+            localAdaptiveButton = UiStyleHelper.CreateButton("Btn_LocalAdaptive", row, "Local Adaptive", 13, UiStyleHelper.ButtonNormal, out _);
             localAdaptiveButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.12f;
 
-            networkedSmartButton = UiStyleHelper.CreateButton("Btn_NetworkedSmart", row, "Networked Smart", 12, UiStyleHelper.ButtonActive, out _);
+            networkedSmartButton = UiStyleHelper.CreateButton("Btn_NetworkedSmart", row, "Networked Smart", 13, UiStyleHelper.ButtonActive, out _);
             networkedSmartButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.28f;
 
-            activeModeStatusText = UiStyleHelper.CreateText("ActiveModeStatus", section, "Controller: Networked Smart", 13, UiStyleHelper.AccentCyan, FontStyle.Bold, TextAnchor.MiddleLeft);
+            activeModeStatusText = UiStyleHelper.CreateText("ActiveModeStatus", section, "Controller: Networked Smart", 14, UiStyleHelper.AccentCyan, FontStyle.Bold, TextAnchor.MiddleLeft);
             activeModeStatusText.verticalOverflow = VerticalWrapMode.Truncate;
-            activeModeStatusText.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+            activeModeStatusText.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
         }
 
         private void BuildSpeedAndDemandSection(RectTransform parent)
@@ -473,31 +481,31 @@ namespace SmartCityTraffic.UI
             RectTransform section = CreateSection(parent, "SpeedAndDemandSection", "TIME SCALE & TRAFFIC DEMAND", out VerticalLayoutGroup vlg);
             vlg.spacing = 7f;
 
-            RectTransform speedRow = CreateRow(section, "TimeScaleRow", 32f, 6f);
-            timeScale05Button = UiStyleHelper.CreateButton("Btn_TimeScale_05x", speedRow, "0.5x", 13, UiStyleHelper.ButtonNormal, out _);
+            RectTransform speedRow = CreateRow(section, "TimeScaleRow", 36f, 6f);
+            timeScale05Button = UiStyleHelper.CreateButton("Btn_TimeScale_05x", speedRow, "0.5x", 14, UiStyleHelper.ButtonNormal, out _);
             timeScale05Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
-            timeScale1Button = UiStyleHelper.CreateButton("Btn_TimeScale_1x", speedRow, "1x", 13, UiStyleHelper.ButtonActive, out _);
+            timeScale1Button = UiStyleHelper.CreateButton("Btn_TimeScale_1x", speedRow, "1x", 14, UiStyleHelper.ButtonActive, out _);
             timeScale1Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
-            timeScale2Button = UiStyleHelper.CreateButton("Btn_TimeScale_2x", speedRow, "2x", 13, UiStyleHelper.ButtonNormal, out _);
+            timeScale2Button = UiStyleHelper.CreateButton("Btn_TimeScale_2x", speedRow, "2x", 14, UiStyleHelper.ButtonNormal, out _);
             timeScale2Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
-            timeScale4Button = UiStyleHelper.CreateButton("Btn_TimeScale_4x", speedRow, "4x", 13, UiStyleHelper.ButtonNormal, out _);
+            timeScale4Button = UiStyleHelper.CreateButton("Btn_TimeScale_4x", speedRow, "4x", 14, UiStyleHelper.ButtonNormal, out _);
             timeScale4Button.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
-            spawnRateLabel = UiStyleHelper.CreateText("SpawnRateLabel", section, "Spawn Rate: 50 veh/min", 13, UiStyleHelper.TextPrimary, FontStyle.Bold, TextAnchor.MiddleLeft);
+            spawnRateLabel = UiStyleHelper.CreateText("SpawnRateLabel", section, "Spawn Rate: 50 veh/min", 14, UiStyleHelper.TextPrimary, FontStyle.Bold, TextAnchor.MiddleLeft);
             spawnRateLabel.verticalOverflow = VerticalWrapMode.Truncate;
-            spawnRateLabel.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
+            spawnRateLabel.gameObject.AddComponent<LayoutElement>().preferredHeight = 22f;
 
             spawnRateSlider = UiStyleHelper.CreateSlider("SpawnRateSlider", section, 10f, 120f, 50f);
-            spawnRateSlider.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
+            spawnRateSlider.gameObject.AddComponent<LayoutElement>().preferredHeight = 26f;
 
-            RectTransform actionRow = CreateRow(section, "ActionRow", 34f, 6f);
-            rushHourButton = UiStyleHelper.CreateButton("Btn_RushHour", actionRow, "Rush-Hour Spike: OFF", 12, UiStyleHelper.ButtonNormal, out rushHourButtonText);
-            rushHourButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.35f;
+            RectTransform actionRow = CreateRow(section, "ActionRow", 38f, 6f);
+            rushHourButton = UiStyleHelper.CreateButton("Btn_RushHour", actionRow, "Rush-Hour Spike: OFF", 13, UiStyleHelper.ButtonNormal, out rushHourButtonText);
+            rushHourButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1.38f;
 
-            resetMetricsButton = UiStyleHelper.CreateButton("Btn_ResetMetrics", actionRow, "Reset Metrics", 12, UiStyleHelper.ButtonDanger, out _);
+            resetMetricsButton = UiStyleHelper.CreateButton("Btn_ResetMetrics", actionRow, "Reset Metrics", 13, UiStyleHelper.ButtonDanger, out _);
             resetMetricsButton.gameObject.AddComponent<LayoutElement>().flexibleWidth = 1f;
         }
 
@@ -517,9 +525,9 @@ namespace SmartCityTraffic.UI
 
         private static Text CreateMetricLine(RectTransform parent, string objName, string initialText, Color? colorOverride = null)
         {
-            Text txt = UiStyleHelper.CreateText(objName, parent, initialText, 13, colorOverride ?? UiStyleHelper.TextPrimary, FontStyle.Bold, TextAnchor.MiddleLeft);
+            Text txt = UiStyleHelper.CreateText(objName, parent, initialText, 15, colorOverride ?? UiStyleHelper.TextPrimary, FontStyle.Bold, TextAnchor.MiddleLeft);
             txt.verticalOverflow = VerticalWrapMode.Truncate;
-            txt.gameObject.AddComponent<LayoutElement>().preferredHeight = 21f;
+            txt.gameObject.AddComponent<LayoutElement>().preferredHeight = 24f;
             return txt;
         }
 
@@ -528,15 +536,15 @@ namespace SmartCityTraffic.UI
             RectTransform rect = UiStyleHelper.CreatePanel(objName, parent, UiStyleHelper.SectionBackground);
             UiStyleHelper.AddPanelBorder(rect, new Color(UiStyleHelper.PanelBorder.r, UiStyleHelper.PanelBorder.g, UiStyleHelper.PanelBorder.b, 0.55f), 1.0f);
             vlg = rect.gameObject.AddComponent<VerticalLayoutGroup>();
-            vlg.padding = new RectOffset(10, 10, 8, 9);
+            vlg.padding = new RectOffset(12, 12, 9, 10);
             vlg.spacing = 6f;
             vlg.childControlWidth = true;
             vlg.childControlHeight = true;
             vlg.childForceExpandWidth = true;
             vlg.childForceExpandHeight = false;
 
-            Text header = UiStyleHelper.CreateText("SectionHeader", rect, title, 12, UiStyleHelper.TextMuted, FontStyle.Bold, TextAnchor.MiddleLeft);
-            header.gameObject.AddComponent<LayoutElement>().preferredHeight = 18f;
+            Text header = UiStyleHelper.CreateText("SectionHeader", rect, title, 13, UiStyleHelper.TextMuted, FontStyle.Bold, TextAnchor.MiddleLeft);
+            header.gameObject.AddComponent<LayoutElement>().preferredHeight = 20f;
             return rect;
         }
 
@@ -918,7 +926,7 @@ namespace SmartCityTraffic.UI
         private static void ConfigureCanvas(Canvas canvas)
         {
             canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-            canvas.pixelPerfect = false;
+            canvas.pixelPerfect = true;
             canvas.sortingOrder = 10;
 
             CanvasScaler scaler = canvas.GetComponent<CanvasScaler>();
@@ -931,6 +939,7 @@ namespace SmartCityTraffic.UI
             scaler.referenceResolution = new Vector2(1920f, 1080f);
             scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
             scaler.matchWidthOrHeight = 0.5f;
+            scaler.dynamicPixelsPerUnit = 2.0f;
 
             GraphicRaycaster raycaster = canvas.GetComponent<GraphicRaycaster>();
             if (raycaster == null)

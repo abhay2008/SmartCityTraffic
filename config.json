@@ -1,0 +1,7 @@
+{
+  "googleMapsApiKey": "",
+  "defaultMapProvider": "OSM_FALLBACK",
+  "tileZoom": 17,
+  "tileCacheSubfolder": "TileCache",
+  "benchmarkExportSubfolder": "Docs/Benchmarks"
+}

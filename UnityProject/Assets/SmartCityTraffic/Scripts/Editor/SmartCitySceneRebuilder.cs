@@ -22,7 +22,7 @@ namespace SmartCityTraffic.Editor
         public const string SceneAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity.unity";
         public const string MeshesAssetPath = MaterialAndPrefabFactory.ScenesFolder + "/SmartCity_Meshes.asset";
         private const string AutoRebuildVersionKey = "SmartCity_AutoRebuildVersion";
-        private const string CurrentLayoutVersion = "v17_signs_building_paths_peak_hardening";
+        private const string CurrentLayoutVersion = "v18_hidpi_hud_natural_foliage_bushes";
 
         static SmartCitySceneRebuilder()
         {

@@ -28,6 +28,8 @@ namespace SmartCityTraffic.Editor
         public Material signalLens;
         public Material stopLineBar;
         public Material foliage;
+        public Material foliageLight;
+        public Material foliageDark;
         public Material trunk;
         public Material streetFurniture;
         public Material lightLamp;
@@ -56,6 +58,7 @@ namespace SmartCityTraffic.Editor
         public GameObject roadSignOneWayPrefab;
         public GameObject roadSignYieldPrefab;
         public GameObject treePrefab;
+        public GameObject bushPrefab;
         public GameObject streetBenchPrefab;
         public GameObject planterPrefab;
         public GameObject pedestrianPrefab;
@@ -98,6 +101,8 @@ namespace SmartCityTraffic.Editor
 
             Texture2D sidewalkTex = CreateOrUpdateSidewalkTexture(MaterialsFolder + "/Tex_SidewalkPaver.asset");
             Texture2D buildingPathTex = CreateOrUpdateBuildingFootpathTexture(MaterialsFolder + "/Tex_BuildingFootpath.asset");
+            Texture2D barkTex = CreateOrUpdateBarkTexture(MaterialsFolder + "/Tex_Bark.asset");
+            Texture2D foliageTex = CreateOrUpdateFoliageTexture(MaterialsFolder + "/Tex_Foliage.asset");
             Texture2D oneWayTex = CreateOrUpdateOneWaySignTexture(MaterialsFolder + "/Tex_Sign_OneWay.asset");
             Texture2D yieldTex = CreateOrUpdateYieldSignTexture(MaterialsFolder + "/Tex_Sign_Yield.asset");
             Texture2D pedFaceHappyTex = CreateOrUpdatePedestrianFaceTexture(MaterialsFolder + "/Tex_PedFace_Happy.asset", 0);
@@ -131,8 +136,10 @@ namespace SmartCityTraffic.Editor
                 signalPole = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Signal_Pole.mat", standardShader, Hex("#2C3138"), 0.42f, 0.52f),
                 signalLens = CreateOrUpdateEmissiveStandardMaterial(MaterialsFolder + "/Mat_Signal_Lens.mat", standardShader, Color.white, 0.75f, 0.10f, Color.black),
                 stopLineBar = CreateOrUpdateUnlitMaterial(MaterialsFolder + "/Mat_StopLineBar.mat", unlitShader, Hex("#F5B727")),
-                foliage = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Foliage.mat", standardShader, Hex("#346E3D"), 0.12f, 0.0f),
-                trunk = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Trunk.mat", standardShader, Hex("#5C4432"), 0.08f, 0.0f),
+                foliage = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Foliage.mat", standardShader, Hex("#377340"), 0.10f, 0.0f, foliageTex),
+                foliageLight = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Foliage_Light.mat", standardShader, Hex("#4C8B4E"), 0.10f, 0.0f, foliageTex),
+                foliageDark = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Foliage_Dark.mat", standardShader, Hex("#265830"), 0.08f, 0.0f, foliageTex),
+                trunk = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Trunk.mat", standardShader, Hex("#5C4432"), 0.08f, 0.0f, barkTex),
                 streetFurniture = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_StreetFurniture.mat", standardShader, Hex("#4C545E"), 0.36f, 0.35f),
                 lightLamp = CreateOrUpdateEmissiveStandardMaterial(MaterialsFolder + "/Mat_LightLamp.mat", standardShader, Hex("#FFF5D4"), 0.65f, 0.0f, Hex("#FFE49C") * 1.35f),
                 signOneWay = CreateOrUpdateStandardMaterial(MaterialsFolder + "/Mat_Sign_OneWay.mat", standardShader, Color.white, 0.25f, 0.05f, oneWayTex),
@@ -174,6 +181,7 @@ namespace SmartCityTraffic.Editor
             bundle.roadSignOneWayPrefab = BuildOneWaySignPrefab(PrefabsFolder + "/RoadSign_OneWay.prefab", bundle);
             bundle.roadSignYieldPrefab = BuildYieldSignPrefab(PrefabsFolder + "/RoadSign_Yield.prefab", bundle);
             bundle.treePrefab = BuildTreePrefab(PrefabsFolder + "/Tree.prefab", bundle);
+            bundle.bushPrefab = BuildBushPrefab(PrefabsFolder + "/Bush.prefab", bundle);
             bundle.streetBenchPrefab = BuildBenchPrefab(PrefabsFolder + "/StreetBench.prefab", bundle);
             bundle.planterPrefab = BuildPlanterPrefab(PrefabsFolder + "/Planter.prefab", bundle);
             bundle.pedestrianPrefab = BuildPedestrianPrefab(PrefabsFolder + "/Pedestrian.prefab", bundle);
@@ -303,6 +311,83 @@ namespace SmartCityTraffic.Editor
                 EditorUtility.SetDirty(tex);
             }
 
+            return tex;
+        }
+
+        private static Texture2D CreateOrUpdateBarkTexture(string assetPath)
+        {
+            const int size = 64;
+            Texture2D tex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+            bool isNew = tex == null;
+            if (isNew)
+            {
+                tex = new Texture2D(size, size, TextureFormat.RGBA32, true) { name = "Tex_Bark" };
+            }
+            else if (tex.width != size || tex.height != size)
+            {
+                tex.Reinitialize(size, size);
+            }
+
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Repeat;
+
+            Color32[] pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int ridge = ((x * 5 + (y >> 2)) % 9) < 2 ? -18 : 8;
+                    int noise = (((x * 374761393) ^ (y * 668265263)) & 31) - 16;
+                    byte v = (byte)Mathf.Clamp(212 + ridge + (noise / 2), 160, 245);
+                    pixels[y * size + x] = new Color32(v, (byte)Mathf.Clamp(v - 6, 0, 255), (byte)Mathf.Clamp(v - 14, 0, 255), 255);
+                }
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply(true, false);
+            if (isNew) AssetDatabase.CreateAsset(tex, assetPath);
+            else EditorUtility.SetDirty(tex);
+            return tex;
+        }
+
+        private static Texture2D CreateOrUpdateFoliageTexture(string assetPath)
+        {
+            const int size = 64;
+            Texture2D tex = AssetDatabase.LoadAssetAtPath<Texture2D>(assetPath);
+            bool isNew = tex == null;
+            if (isNew)
+            {
+                tex = new Texture2D(size, size, TextureFormat.RGBA32, true) { name = "Tex_Foliage" };
+            }
+            else if (tex.width != size || tex.height != size)
+            {
+                tex.Reinitialize(size, size);
+            }
+
+            tex.filterMode = FilterMode.Bilinear;
+            tex.wrapMode = TextureWrapMode.Repeat;
+
+            Color32[] pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    int cx = x >> 2;
+                    int cy = y >> 2;
+                    int cluster = (((cx * 73856093) ^ (cy * 19349663)) & 31) - 16;
+                    int fine = (((x * 83492791) ^ (y * 297121507)) & 15) - 8;
+                    int delta = cluster + fine;
+                    byte r = (byte)Mathf.Clamp(216 + delta, 175, 252);
+                    byte g = (byte)Mathf.Clamp(228 + delta, 185, 255);
+                    byte b = (byte)Mathf.Clamp(210 + delta, 168, 248);
+                    pixels[y * size + x] = new Color32(r, g, b, 255);
+                }
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply(true, false);
+            if (isNew) AssetDatabase.CreateAsset(tex, assetPath);
+            else EditorUtility.SetDirty(tex);
             return tex;
         }
 
@@ -943,12 +1028,62 @@ namespace SmartCityTraffic.Editor
             GameObject root = new GameObject("Tree");
             try
             {
+                // Flared root base, tapered trunk, and subtle fork branches
+                CreateVisualPrimitive("Trunk_Base", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0f, 0.32f, 0f), new Vector3(0.46f, 0.32f, 0.44f), bundle.trunk);
                 CreateVisualPrimitive("Trunk", PrimitiveType.Cylinder, root.transform,
-                    new Vector3(0f, 1.25f, 0f), new Vector3(0.38f, 1.25f, 0.38f), bundle.trunk);
-                CreateVisualPrimitive("Canopy_Low", PrimitiveType.Sphere, root.transform,
-                    new Vector3(0f, 3.0f, 0f), new Vector3(2.8f, 2.3f, 2.8f), bundle.foliage);
-                CreateVisualPrimitive("Canopy_Top", PrimitiveType.Sphere, root.transform,
-                    new Vector3(0.18f, 4.1f, -0.12f), new Vector3(2.0f, 1.8f, 2.0f), bundle.foliage);
+                    new Vector3(0f, 1.45f, 0f), new Vector3(0.32f, 1.25f, 0.31f), bundle.trunk);
+
+                GameObject branchL = CreateVisualPrimitive("Branch_L", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(-0.34f, 2.38f, 0.14f), new Vector3(0.16f, 0.52f, 0.16f), bundle.trunk);
+                branchL.transform.localRotation = Quaternion.Euler(14f, 0f, 28f);
+
+                GameObject branchR = CreateVisualPrimitive("Branch_R", PrimitiveType.Cylinder, root.transform,
+                    new Vector3(0.32f, 2.48f, -0.18f), new Vector3(0.15f, 0.48f, 0.15f), bundle.trunk);
+                branchR.transform.localRotation = Quaternion.Euler(-16f, 0f, -24f);
+
+                // Organic 5-lobe multi-shade canopy (natural, airy, lightweight)
+                Material darkLeaf = bundle.foliageDark != null ? bundle.foliageDark : bundle.foliage;
+                Material midLeaf = bundle.foliage;
+                Material lightLeaf = bundle.foliageLight != null ? bundle.foliageLight : bundle.foliage;
+
+                CreateVisualPrimitive("Canopy_Base", PrimitiveType.Sphere, root.transform,
+                    new Vector3(-0.18f, 2.95f, 0.12f), new Vector3(2.45f, 1.65f, 2.30f), darkLeaf);
+                CreateVisualPrimitive("Canopy_MidL", PrimitiveType.Sphere, root.transform,
+                    new Vector3(-0.72f, 3.38f, 0.42f), new Vector3(1.95f, 1.55f, 1.85f), midLeaf);
+                CreateVisualPrimitive("Canopy_MidR", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0.76f, 3.30f, -0.34f), new Vector3(2.05f, 1.58f, 1.92f), midLeaf);
+                CreateVisualPrimitive("Canopy_Upper", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0.14f, 4.18f, 0.24f), new Vector3(1.85f, 1.48f, 1.78f), lightLeaf);
+                CreateVisualPrimitive("Canopy_Crown", PrimitiveType.Sphere, root.transform,
+                    new Vector3(-0.22f, 4.56f, -0.18f), new Vector3(1.38f, 1.15f, 1.32f), lightLeaf);
+
+                return PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
+            }
+            finally
+            {
+                Object.DestroyImmediate(root);
+            }
+        }
+
+        private static GameObject BuildBushPrefab(string prefabPath, SmartCityAssetBundle bundle)
+        {
+            GameObject root = new GameObject("Bush");
+            try
+            {
+                Material darkLeaf = bundle.foliageDark != null ? bundle.foliageDark : bundle.foliage;
+                Material midLeaf = bundle.foliage;
+                Material lightLeaf = bundle.foliageLight != null ? bundle.foliageLight : bundle.foliage;
+
+                // Compact 4-puff natural shrub (~0.95 m wide, ~0.58 m tall)
+                CreateVisualPrimitive("Bush_Base", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0f, 0.24f, 0f), new Vector3(0.86f, 0.54f, 0.80f), darkLeaf);
+                CreateVisualPrimitive("Bush_LobeL", PrimitiveType.Sphere, root.transform,
+                    new Vector3(-0.26f, 0.28f, 0.14f), new Vector3(0.58f, 0.46f, 0.56f), midLeaf);
+                CreateVisualPrimitive("Bush_LobeR", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0.28f, 0.25f, -0.14f), new Vector3(0.56f, 0.42f, 0.54f), midLeaf);
+                CreateVisualPrimitive("Bush_Top", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0.04f, 0.40f, 0.05f), new Vector3(0.52f, 0.36f, 0.48f), lightLeaf);
 
                 return PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
             }
@@ -985,10 +1120,13 @@ namespace SmartCityTraffic.Editor
             GameObject root = new GameObject("Planter");
             try
             {
+                Material lightLeaf = bundle.foliageLight != null ? bundle.foliageLight : bundle.foliage;
                 CreateVisualPrimitive("Box", PrimitiveType.Cube, root.transform,
                     new Vector3(0f, 0.26f, 0f), new Vector3(1.1f, 0.52f, 1.1f), bundle.curb);
-                CreateVisualPrimitive("Shrub", PrimitiveType.Sphere, root.transform,
-                    new Vector3(0f, 0.76f, 0f), new Vector3(0.95f, 0.72f, 0.95f), bundle.foliage);
+                CreateVisualPrimitive("Shrub_Base", PrimitiveType.Sphere, root.transform,
+                    new Vector3(-0.08f, 0.72f, 0.04f), new Vector3(0.84f, 0.62f, 0.80f), bundle.foliage);
+                CreateVisualPrimitive("Shrub_Top", PrimitiveType.Sphere, root.transform,
+                    new Vector3(0.14f, 0.82f, -0.06f), new Vector3(0.64f, 0.52f, 0.62f), lightLeaf);
 
                 return PrefabUtility.SaveAsPrefabAsset(root, prefabPath);
             }

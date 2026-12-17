@@ -1006,7 +1006,7 @@ namespace SmartCityTraffic.Editor
             CreateVisualPrimitive("SpireCrownOrb", PrimitiveType.Sphere, monumentRoot.transform,
                 new Vector3(0f, 7.45f, 0f), new Vector3(0.55f, 0.55f, 0.55f), assets.buildingWindow, false);
 
-            // 8 lush ornamental trees around the grass ring
+            // 8 lush ornamental trees + 8 small accent bushes around the grass ring
             for (int i = 0; i < 8; i++)
             {
                 float ang = (i * 45f + 22.5f) * Mathf.Deg2Rad;
@@ -1014,6 +1014,12 @@ namespace SmartCityTraffic.Editor
                 float scale = (i % 2 == 0) ? 1.05f : 0.85f;
                 Vector3 treePos = new Vector3(c.x + r * Mathf.Cos(ang), 0.22f, c.z + r * Mathf.Sin(ang));
                 InstantiateProp(assets.treePrefab, propsRoot, $"RB1_Tree_{i}", treePos, Quaternion.Euler(0f, i * 53f, 0f), Vector3.one * scale);
+
+                float bAng = (i * 45f + 8.0f) * Mathf.Deg2Rad;
+                float bR = (i % 2 == 0) ? 5.6f : 8.1f;
+                float bScale = (i % 2 == 0) ? 0.92f : 0.78f;
+                Vector3 bushPos = new Vector3(c.x + bR * Mathf.Cos(bAng), 0.22f, c.z + bR * Mathf.Sin(bAng));
+                InstantiateProp(assets.bushPrefab, propsRoot, $"RB1_Bush_{i}", bushPos, Quaternion.Euler(0f, i * 67f, 0f), Vector3.one * bScale);
             }
 
             // 8 flower planters + 4 plaza benches + 4 ornamental plaza lights
@@ -1101,6 +1107,18 @@ namespace SmartCityTraffic.Editor
                     {
                         float tScale = 0.84f + (treeCounter % 3) * 0.10f;
                         InstantiateProp(assets.treePrefab, propsRoot, $"SidewalkTree_{treeCounter++:D3}", treePos, Quaternion.Euler(0f, treeCounter * 47f, 0f), Vector3.one * tScale);
+
+                        // Small low accent bush tucked along outer sidewalk edge beside every other tree
+                        if (assets.bushPrefab != null && (treeCounter % 2 == 0))
+                        {
+                            Vector3 bushPos = treePos + tan * 1.55f - right * (sideSign * 0.20f);
+                            bushPos.y = SidewalkHeight;
+                            if (!IsNearAnyIntersection(graph, bushPos, 5.5f) && !IsInsideAnyRoadClearance(graph, bushPos, 1.8f, cor.corridorId) && !IsNearAnyDriveway(bushPos, 2.2f))
+                            {
+                                float bScale = 0.68f + (treeCounter % 3) * 0.09f;
+                                InstantiateProp(assets.bushPrefab, propsRoot, $"SidewalkBush_{treeCounter:D3}", bushPos, Quaternion.Euler(0f, treeCounter * 71f, 0f), Vector3.one * bScale);
+                            }
+                        }
                     }
 
                     // Alternating planters & benches along sidewalks
@@ -2497,13 +2515,31 @@ namespace SmartCityTraffic.Editor
                     }
 
                     double roll = rng.NextDouble();
-                    if (roll > 0.30)
+                    if (roll > 0.52)
                     {
                         continue;
                     }
 
                     Vector3 worldPos = new Vector3(pos.x, GroundY, pos.y);
                     float yaw = (float)(rng.NextDouble() * 360.0);
+
+                    // Standalone small bush cluster scattered naturally in open green spaces
+                    if (roll > 0.30)
+                    {
+                        if (assets.bushPrefab != null)
+                        {
+                            float bScale = (float)(0.74 + rng.NextDouble() * 0.36);
+                            InstantiateProp(assets.bushPrefab, infillRoot, $"OpenBush_{groveCount++:D3}", worldPos, Quaternion.Euler(0f, yaw, 0f), Vector3.one * bScale);
+                            if (rng.NextDouble() < 0.45)
+                            {
+                                Vector3 pairPos = worldPos + Quaternion.Euler(0f, yaw, 0f) * new Vector3(0.85f, 0f, 0.45f);
+                                pairPos.y = GroundY;
+                                InstantiateProp(assets.bushPrefab, infillRoot, $"OpenBushPair_{groveCount:D3}", pairPos, Quaternion.Euler(0f, yaw + 55f, 0f), Vector3.one * (bScale * 0.78f));
+                            }
+                        }
+                        continue;
+                    }
+
                     GameObject grove = new GameObject($"GreenGrove_{groveCount++:D3}");
                     grove.transform.SetParent(infillRoot, false);
                     grove.transform.position = worldPos;
@@ -2521,15 +2557,17 @@ namespace SmartCityTraffic.Editor
                         InstantiateProp(assets.treePrefab, grove.transform, "GroveTree_1", offset, Quaternion.identity, Vector3.one * (treeScale * 0.78f));
                     }
 
-                    // Subtle natural boulder & shrub accent beside ~35% of groves
-                    if (rng.NextDouble() < 0.35)
+                    // Natural bush & occasional boulder accent beside ~45% of groves
+                    if (rng.NextDouble() < 0.45)
                     {
-                        CreateVisualPrimitive("Boulder_A", PrimitiveType.Sphere, grove.transform,
-                            new Vector3(-1.35f, 0.24f, 0.85f), new Vector3(0.95f, 0.52f, 0.80f), assets.curb, true);
-                        CreateVisualPrimitive("Boulder_B", PrimitiveType.Sphere, grove.transform,
-                            new Vector3(-0.70f, 0.18f, 1.25f), new Vector3(0.62f, 0.36f, 0.58f), assets.streetFurniture, true);
-                        CreateVisualPrimitive("Shrub_A", PrimitiveType.Sphere, grove.transform,
-                            new Vector3(-1.05f, 0.34f, 0.35f), new Vector3(0.92f, 0.68f, 0.88f), assets.foliage, true);
+                        Vector3 bushOffset = grove.transform.TransformPoint(new Vector3(-1.15f, 0f, 0.55f));
+                        bushOffset.y = GroundY;
+                        InstantiateProp(assets.bushPrefab, grove.transform, "GroveBush_0", bushOffset, Quaternion.Euler(0f, yaw + 30f, 0f), Vector3.one * 0.92f);
+                        if (rng.NextDouble() < 0.65)
+                        {
+                            CreateVisualPrimitive("Boulder_A", PrimitiveType.Sphere, grove.transform,
+                                new Vector3(-1.45f, 0.24f, 1.15f), new Vector3(0.95f, 0.52f, 0.80f), assets.curb, true);
+                        }
                     }
                 }
             }
@@ -2645,6 +2683,8 @@ namespace SmartCityTraffic.Editor
             {
                 Vector3 worldTree = root.transform.TransformPoint(treeCorners[t]);
                 InstantiateProp(assets.treePrefab, root.transform, $"CourtTree_{t}", worldTree, Quaternion.Euler(0f, t * 70f, 0f), Vector3.one * 0.85f);
+                Vector3 bushLocal = treeCorners[t] + new Vector3(t == 0 ? 1.45f : -1.45f, 0f, 0.25f);
+                InstantiateProp(assets.bushPrefab, root.transform, $"CourtBush_{t}", root.transform.TransformPoint(bushLocal), Quaternion.Euler(0f, t * 95f, 0f), Vector3.one * 0.82f);
             }
         }
 
@@ -2718,6 +2758,10 @@ namespace SmartCityTraffic.Editor
                 float tScale = 0.78f + (float)(rng.NextDouble() * 0.30);
                 Vector3 worldTree = root.transform.TransformPoint(treeLocals[t]);
                 InstantiateProp(assets.treePrefab, root.transform, $"ParkTree_{t}", worldTree, Quaternion.Euler(0f, t * 83f, 0f), Vector3.one * tScale);
+
+                Vector3 bushLocal = new Vector3(treeLocals[t].x * 0.68f, 0.17f, treeLocals[t].z * 1.15f);
+                float bScale = 0.76f + (float)(rng.NextDouble() * 0.24);
+                InstantiateProp(assets.bushPrefab, root.transform, $"ParkBush_{t}", root.transform.TransformPoint(bushLocal), Quaternion.Euler(0f, t * 61f, 0f), Vector3.one * bScale);
             }
 
             Vector3 bench1 = root.transform.TransformPoint(new Vector3(-2.3f, 0.18f, 0.95f));

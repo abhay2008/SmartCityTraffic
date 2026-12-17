@@ -3,27 +3,31 @@ using UnityEngine.UI;
 
 namespace SmartCityTraffic.UI
 {
+#if UNITY_6000_7_OR_NEWER
+    [Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+#endif
     public static class UiStyleHelper
     {
-        public static readonly Color PanelBackground = new Color(0.06f, 0.09f, 0.14f, 0.94f);
-        public static readonly Color PanelBorder = new Color(0.28f, 0.62f, 0.88f, 0.88f);
-        public static readonly Color SectionBackground = new Color(0.10f, 0.14f, 0.22f, 0.95f);
-        public static readonly Color HeaderBackground = new Color(0.04f, 0.07f, 0.12f, 0.98f);
+        public static readonly Color PanelBackground = new Color(0.05f, 0.08f, 0.13f, 0.94f);
+        public static readonly Color PanelBorder = new Color(0.32f, 0.68f, 0.94f, 0.90f);
+        public static readonly Color SectionBackground = new Color(0.09f, 0.14f, 0.22f, 0.95f);
+        public static readonly Color HeaderBackground = new Color(0.03f, 0.06f, 0.11f, 0.98f);
 
-        public static readonly Color ButtonNormal = new Color(0.19f, 0.27f, 0.38f, 1.0f);
-        public static readonly Color ButtonHover = new Color(0.28f, 0.39f, 0.54f, 1.0f);
-        public static readonly Color ButtonActive = new Color(0.05f, 0.62f, 0.88f, 1.0f);
-        public static readonly Color ButtonAlert = new Color(0.90f, 0.46f, 0.10f, 1.0f);
-        public static readonly Color ButtonDanger = new Color(0.80f, 0.20f, 0.24f, 1.0f);
+        public static readonly Color ButtonNormal = new Color(0.18f, 0.26f, 0.38f, 1.0f);
+        public static readonly Color ButtonHover = new Color(0.28f, 0.40f, 0.56f, 1.0f);
+        public static readonly Color ButtonActive = new Color(0.06f, 0.64f, 0.90f, 1.0f);
+        public static readonly Color ButtonAlert = new Color(0.92f, 0.48f, 0.10f, 1.0f);
+        public static readonly Color ButtonDanger = new Color(0.82f, 0.22f, 0.26f, 1.0f);
 
         public static readonly Color TextPrimary = new Color(0.98f, 0.99f, 1.0f, 1.0f);
-        public static readonly Color TextMuted = new Color(0.56f, 0.84f, 0.99f, 1.0f);
-        public static readonly Color AccentCyan = new Color(0.38f, 0.92f, 1.0f, 1.0f);
-        public static readonly Color AccentGreen = new Color(0.28f, 0.92f, 0.56f, 1.0f);
-        public static readonly Color AccentAmber = new Color(1.0f, 0.78f, 0.24f, 1.0f);
-        public static readonly Color AccentRed = new Color(0.98f, 0.34f, 0.34f, 1.0f);
+        public static readonly Color TextMuted = new Color(0.62f, 0.86f, 1.0f, 1.0f);
+        public static readonly Color AccentCyan = new Color(0.42f, 0.94f, 1.0f, 1.0f);
+        public static readonly Color AccentGreen = new Color(0.30f, 0.94f, 0.58f, 1.0f);
+        public static readonly Color AccentAmber = new Color(1.0f, 0.80f, 0.26f, 1.0f);
+        public static readonly Color AccentRed = new Color(0.98f, 0.36f, 0.36f, 1.0f);
 
         private static Font _cachedFont;
+        private static Sprite _cachedRoundedSprite;
 
         public static Font GetDefaultFont()
         {
@@ -32,11 +36,22 @@ namespace SmartCityTraffic.UI
                 return _cachedFont;
             }
 
-            // Prefer crisp native macOS/system sans-serif typography for high HUD readability
-            string[] preferredFonts = { "SF Pro Text", "SF Pro Display", "Helvetica Neue", "Avenir Next", "Arial" };
+            // Cross-platform crisp sans-serif fonts rendered at high dynamic base size (32)
+            // for sharp HiDPI legibility on both macOS Retina and Windows 1080p/1440p displays.
+            string[] preferredFonts =
+            {
+                "Segoe UI",
+                "SF Pro Display",
+                "SF Pro Text",
+                "Helvetica Neue",
+                "Inter",
+                "Avenir Next",
+                "Arial"
+            };
+
             try
             {
-                _cachedFont = Font.CreateDynamicFontFromOSFont(preferredFonts, 18);
+                _cachedFont = Font.CreateDynamicFontFromOSFont(preferredFonts, 32);
             }
             catch
             {
@@ -56,11 +71,94 @@ namespace SmartCityTraffic.UI
             return _cachedFont;
         }
 
+        public static Sprite GetRoundedSprite()
+        {
+            if (_cachedRoundedSprite != null)
+            {
+                return _cachedRoundedSprite;
+            }
+
+            const int size = 64;
+            const float radius = 10f;
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                name = "HUD_RoundedRect_64",
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave
+            };
+
+            Color32[] pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = Mathf.Max(0f, Mathf.Max(radius - x - 0.5f, x + 0.5f - (size - radius)));
+                    float dy = Mathf.Max(0f, Mathf.Max(radius - y - 0.5f, y + 0.5f - (size - radius)));
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float alpha = Mathf.Clamp01(radius - dist + 0.5f);
+                    pixels[y * size + x] = new Color32(255, 255, 255, (byte)Mathf.RoundToInt(alpha * 255f));
+                }
+            }
+
+            tex.SetPixels32(pixels);
+            tex.Apply(false, false);
+
+            _cachedRoundedSprite = Sprite.Create(
+                tex,
+                new Rect(0f, 0f, size, size),
+                new Vector2(0.5f, 0.5f),
+                100f,
+                0u,
+                SpriteMeshType.FullRect,
+                new Vector4(12f, 12f, 12f, 12f));
+            _cachedRoundedSprite.hideFlags = HideFlags.HideAndDontSave;
+            return _cachedRoundedSprite;
+        }
+
+        /// <summary>
+        /// Re-binds runtime OS dynamic fonts and 9-slice rounded sprites after a saved scene loads
+        /// (since runtime-created Font/Sprite objects are not serialized to disk).
+        /// </summary>
+        public static void EnsureCrispFontsOnHierarchy(Transform root)
+        {
+            if (root == null)
+            {
+                return;
+            }
+
+            Font font = GetDefaultFont();
+            Text[] texts = root.GetComponentsInChildren<Text>(true);
+            for (int i = 0; i < texts.Length; i++)
+            {
+                if (texts[i] != null && font != null)
+                {
+                    texts[i].font = font;
+                }
+            }
+
+            Sprite rounded = GetRoundedSprite();
+            Image[] images = root.GetComponentsInChildren<Image>(true);
+            for (int i = 0; i < images.Length; i++)
+            {
+                Image img = images[i];
+                if (img != null && img.sprite == null && rounded != null && img.color.a > 0.05f)
+                {
+                    img.sprite = rounded;
+                    img.type = Image.Type.Sliced;
+                    img.pixelsPerUnitMultiplier = 1f;
+                }
+            }
+        }
+
         public static RectTransform CreatePanel(string name, Transform parent, Color backgroundColor)
         {
             GameObject go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
             go.transform.SetParent(parent, false);
             Image img = go.GetComponent<Image>();
+            img.sprite = GetRoundedSprite();
+            img.type = Image.Type.Sliced;
+            img.pixelsPerUnitMultiplier = 1f;
             img.color = backgroundColor;
             img.raycastTarget = true;
             return go.GetComponent<RectTransform>();
@@ -108,8 +206,8 @@ namespace SmartCityTraffic.UI
             text.raycastTarget = false;
 
             Shadow shadow = go.AddComponent<Shadow>();
-            shadow.effectColor = new Color(0f, 0f, 0f, 0.65f);
-            shadow.effectDistance = new Vector2(1f, -1f);
+            shadow.effectColor = new Color(0f, 0f, 0f, 0.72f);
+            shadow.effectDistance = new Vector2(1.2f, -1.2f);
 
             return text;
         }
@@ -126,6 +224,9 @@ namespace SmartCityTraffic.UI
             go.transform.SetParent(parent, false);
 
             Image img = go.GetComponent<Image>();
+            img.sprite = GetRoundedSprite();
+            img.type = Image.Type.Sliced;
+            img.pixelsPerUnitMultiplier = 1f;
             img.color = normalColor;
             img.raycastTarget = true;
 
@@ -134,10 +235,10 @@ namespace SmartCityTraffic.UI
             btn.targetGraphic = img;
             btn.navigation = new Navigation { mode = Navigation.Mode.None };
             ApplyButtonColors(btn, normalColor);
-            AddPanelBorder(go.GetComponent<RectTransform>(), new Color(0.45f, 0.65f, 0.85f, 0.35f), 1.0f);
+            AddPanelBorder(go.GetComponent<RectTransform>(), new Color(0.50f, 0.72f, 0.94f, 0.40f), 1.0f);
 
             labelText = CreateText("Label", go.transform, label, fontSize, TextPrimary, FontStyle.Bold, TextAnchor.MiddleCenter);
-            StretchToParent(labelText.rectTransform, 4f, 4f, 2f, 2f);
+            StretchToParent(labelText.rectTransform, 6f, 6f, 2f, 2f);
 
             return btn;
         }
@@ -155,20 +256,20 @@ namespace SmartCityTraffic.UI
             hitArea.color = new Color(0f, 0f, 0f, 0.001f);
             hitArea.raycastTarget = true;
             RectTransform rootRect = root.GetComponent<RectTransform>();
-            rootRect.sizeDelta = new Vector2(0f, 22f);
+            rootRect.sizeDelta = new Vector2(0f, 26f);
 
-            RectTransform bgRect = CreatePanel("Background", root.transform, new Color(0.15f, 0.18f, 0.24f, 1f));
+            RectTransform bgRect = CreatePanel("Background", root.transform, new Color(0.15f, 0.19f, 0.26f, 1f));
             bgRect.GetComponent<Image>().raycastTarget = false;
-            bgRect.anchorMin = new Vector2(0f, 0.34f);
-            bgRect.anchorMax = new Vector2(1f, 0.66f);
+            bgRect.anchorMin = new Vector2(0f, 0.32f);
+            bgRect.anchorMax = new Vector2(1f, 0.68f);
             bgRect.offsetMin = Vector2.zero;
             bgRect.offsetMax = Vector2.zero;
 
             GameObject fillArea = new GameObject("Fill Area", typeof(RectTransform));
             fillArea.transform.SetParent(root.transform, false);
             RectTransform fillAreaRect = fillArea.GetComponent<RectTransform>();
-            fillAreaRect.anchorMin = new Vector2(0f, 0.34f);
-            fillAreaRect.anchorMax = new Vector2(1f, 0.66f);
+            fillAreaRect.anchorMin = new Vector2(0f, 0.32f);
+            fillAreaRect.anchorMax = new Vector2(1f, 0.68f);
             fillAreaRect.offsetMin = new Vector2(4f, 0f);
             fillAreaRect.offsetMax = new Vector2(-4f, 0f);
 
@@ -192,7 +293,7 @@ namespace SmartCityTraffic.UI
             handleRect.anchorMax = new Vector2(0f, 1f);
             handleRect.pivot = new Vector2(0.5f, 0.5f);
             handleRect.anchoredPosition = Vector2.zero;
-            handleRect.sizeDelta = new Vector2(14f, 0f);
+            handleRect.sizeDelta = new Vector2(16f, 0f);
 
             Slider slider = root.AddComponent<Slider>();
             slider.interactable = true;
